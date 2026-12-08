@@ -1,0 +1,26 @@
+{
+  "name": "antigravity-gemini-chat",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "连接网页版 gemini.google.com 与 Antigravity 的双向 Chat 中枢与 Chrome MV3 伴生扩展",
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "pack": "node scripts/pack-release.mjs",
+    "install-plugin": "node scripts/install-plugin.mjs",
+    "uninstall-plugin": "node scripts/uninstall-plugin.mjs",
+    "test": "node --experimental-strip-types --test test/*.test.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/ext-apps": "^2.0.4",
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "zod": "^4.2.0"
+  },
+  "devDependencies": {
+    "@types/chrome": "^0.3.10",
+    "@types/node": "^24.0.0",
+    "esbuild": "^0.28.2",
+    "typescript": "^5.8.2"
+  }
+}
