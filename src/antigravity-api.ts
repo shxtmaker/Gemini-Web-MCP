@@ -46,15 +46,15 @@ export async function copyTextToWindowsClipboard(text: string): Promise<boolean>
   if (process.platform !== "win32") return false;
   return new Promise<boolean>((resolve) => {
     try {
+      const psScript =
+        "$ProgressPreference='SilentlyContinue';" +
+        "$sr = New-Object System.IO.StreamReader([Console]::OpenStandardInput(), [System.Text.Encoding]::UTF8);" +
+        "$inputText = $sr.ReadToEnd();" +
+        "Set-Clipboard -Value $inputText";
+      const encoded = Buffer.from(psScript, "utf16le").toString("base64");
       const child = spawn(
         "powershell.exe",
-        [
-          "-NoLogo",
-          "-NoProfile",
-          "-NonInteractive",
-          "-Command",
-          "$inputText = [Console]::In.ReadToEnd(); Set-Clipboard -Value $inputText",
-        ],
+        ["-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded],
         { stdio: ["pipe", "ignore", "ignore"], windowsHide: true },
       );
       const timer = setTimeout(() => {

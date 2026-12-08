@@ -69,6 +69,11 @@ export function registerGeminiChatMcp(server: McpServer, deps: McpToolDependenci
             uri: APP_URI,
             mimeType: RESOURCE_MIME_TYPE,
             text: html,
+            _meta: {
+              ui: {
+                prefersBorder: false,
+              },
+            },
           },
         ],
       };
@@ -431,12 +436,12 @@ export function registerGeminiChatMcp(server: McpServer, deps: McpToolDependenci
       description:
         "读取从网页版 gemini.google.com 转交到 Antigravity 的待处理讨论上下文队列（供 /gemini-handoff 技能拉取执行）。",
       inputSchema: z.object({
-        limit: z.number().int().min(1).max(20).optional(),
+        limit: z.number().optional(),
         includeConsumed: z.boolean().optional(),
       }),
     },
     async (args) => {
-      const limit = args.limit ?? 5;
+      const limit = Math.max(1, Math.min(20, Math.floor(args.limit ?? 5)));
       const all = deps.store.listHandoffs();
       const filtered = args.includeConsumed
         ? all.slice(0, limit)

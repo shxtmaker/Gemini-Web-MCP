@@ -11,12 +11,23 @@ import type {
   SplitRatio,
 } from "../src/types.js";
 
-const app = new App({ name: "Gemini Chat", version: "0.1.0" }, {});
+const app = new App({ name: "Gemini Chat", version: "0.1.1" }, {});
 
 let state: DashboardState | null = null;
 let toastTimer: number | null = null;
 let pollTimer: number | null = null;
 let busy = false;
+let pollInFlight = false;
+let connected = false;
+let connectPromise: Promise<boolean> | null = null;
+let settingsDirty = false;
+let settingsInitialized = false;
+const expandedHandoffIds = new Set<string>();
+let lastQuickProfileSig = "";
+let lastSettingProfileSig = "";
+let lastTemplatesSig = "";
+let lastAliasesSig = "";
+let lastHandoffsSig = "";
 
 const $ = <T extends HTMLElement>(id: string): T => {
   const el = document.getElementById(id);
@@ -76,6 +87,8 @@ const btnAddTemplate = $<HTMLButtonElement>("btn-add-template");
 
 function showToast(msg: string, tone: "ok" | "warn" | "error" | "info" = "info"): void {
   toastBanner.textContent = msg;
+  toastBanner.setAttribute("role", tone === "error" ? "alert" : "status");
+  toastBanner.setAttribute("aria-live", tone === "error" ? "assertive" : "polite");
   toastBanner.className = `toast ${tone === "info" ? "" : tone}`;
   if (toastTimer) window.clearTimeout(toastTimer);
   toastTimer = window.setTimeout(() => {
@@ -129,8 +142,21 @@ function statusText(s: HandoffRecord["status"]): string {
   }
 }
 
-function populateProfileSelect(select: HTMLSelectElement, currentValue: string): void {
-  if (!state) return;
+function populateProfileSelect(
+  select: HTMLSelectElement,
+  currentValue: string,
+  prevSig: string,
+  force = false,
+): string {
+  if (!state) return prevSig;
+  if (!force && document.activeElement === select) return prevSig;
+
+  const sig = JSON.stringify({
+    currentValue,
+    profiles: state.windows.chromeProfiles.map((p) => [p.dir, p.name, Boolean(p.isLastUsed)]),
+  });
+  if (!force && sig === prevSig) return prevSig;
+
   select.replaceChildren();
   const autoOpt = document.createElement("option");
   autoOpt.value = "";
@@ -155,10 +181,14 @@ function populateProfileSelect(select: HTMLSelectElement, currentValue: string):
     select.appendChild(customOpt);
   }
   select.value = currentValue;
+  return sig;
 }
 
 function renderTemplates(): void {
   if (!state) return;
+  const sig = JSON.stringify(state.settings.templates);
+  if (sig === lastTemplatesSig) return;
+  lastTemplatesSig = sig;
   templateBar.replaceChildren();
   for (const tpl of state.settings.templates) {
     const btn = document.createElement("button");
@@ -202,6 +232,9 @@ function renderTemplates(): void {
 
 function renderAliases(): void {
   if (!state) return;
+  const sig = JSON.stringify(state.settings.projectAliases);
+  if (sig === lastAliasesSig) return;
+  lastAliasesSig = sig;
   aliasList.replaceChildren();
   const entries = Object.entries(state.settings.projectAliases);
   if (entries.length === 0) {
@@ -235,6 +268,9 @@ function renderAliases(): void {
 function renderHandoffs(): void {
   if (!state) return;
   fallbackCallout.classList.toggle("hidden", state.conversationMode === "direct_ls");
+  const sig = JSON.stringify(state.handoffs);
+  if (sig === lastHandoffsSig) return;
+  lastHandoffsSig = sig;
   handoffList.replaceChildren();
 
   if (state.handoffs.length === 0) {
@@ -295,9 +331,12 @@ function renderHandoffs(): void {
       meta.appendChild(linkBtn);
     }
 
+    const isExpanded = expandedHandoffIds.has(item.id);
     const preview = document.createElement("pre");
-    preview.className = "handoff-preview";
-    preview.textContent = item.content.slice(0, 1200) + (item.content.length > 1200 ? "\n..." : "");
+    preview.className = isExpanded ? "handoff-preview expanded" : "handoff-preview";
+    preview.textContent = isExpanded
+      ? item.content
+      : item.content.slice(0, 1200) + (item.content.length > 1200 ? "\n..." : "");
 
     const actions = document.createElement("div");
     actions.className = "handoff-actions";
@@ -308,9 +347,14 @@ function renderHandoffs(): void {
     const toggleExpand = document.createElement("button");
     toggleExpand.type = "button";
     toggleExpand.className = "btn btn-ghost btn-sm";
-    toggleExpand.textContent = "展开预览";
+    toggleExpand.textContent = isExpanded ? "收起预览" : "展开预览";
     toggleExpand.addEventListener("click", () => {
       const expanded = preview.classList.toggle("expanded");
+      if (expanded) {
+        expandedHandoffIds.add(item.id);
+      } else {
+        expandedHandoffIds.delete(item.id);
+      }
       toggleExpand.textContent = expanded ? "收起预览" : "展开预览";
       if (expanded) {
         preview.textContent = item.content;
@@ -354,6 +398,29 @@ function renderHandoffs(): void {
   }
 }
 
+function syncSettingsForm(force = false): void {
+  if (!state) return;
+  if (!force && settingsDirty && settingsInitialized) return;
+
+  lastSettingProfileSig = populateProfileSelect(
+    settingProfile,
+    state.settings.chromeProfileDir,
+    lastSettingProfileSig,
+    force,
+  );
+  if (force || document.activeElement !== settingGeminiUrl) {
+    settingGeminiUrl.value = state.settings.geminiUrl;
+  }
+  settingRatio.value = state.settings.splitRatio;
+  settingModel.value = state.settings.defaultModel;
+  if (force || document.activeElement !== settingChromePath) {
+    settingChromePath.value = state.settings.chromePath;
+  }
+  settingAutofocus.checked = state.settings.autoFocusOnSend;
+  settingAutocopy.checked = state.settings.copyToClipboardOnQueue;
+  settingsInitialized = true;
+}
+
 function render(): void {
   if (!state) return;
 
@@ -381,25 +448,22 @@ function render(): void {
   );
 
   btnToggleRatio.textContent = state.settings.splitRatio;
-  btnRestoreLayout.disabled = !state.windows.hasSavedLayout;
+  btnRestoreLayout.setAttribute("aria-disabled", String(!state.windows.hasSavedLayout));
+  btnRestoreLayout.title = state.windows.hasSavedLayout
+    ? "无损恢复分屏前双方窗口的位置、尺寸及最大化状态"
+    : "请先点击「左右分屏」，之后即可还原分屏前布局";
   inboxPendingHint.textContent = `待预填队列：${state.pendingInboxCount}`;
 
-  populateProfileSelect(quickProfileSelect, state.settings.chromeProfileDir);
-  populateProfileSelect(settingProfile, state.settings.chromeProfileDir);
+  lastQuickProfileSig = populateProfileSelect(
+    quickProfileSelect,
+    state.settings.chromeProfileDir,
+    lastQuickProfileSig,
+  );
 
   pairingCodeInput.value = state.bridge.pairingCode;
   bridgeEndpointText.textContent = `端点：http://${state.bridge.host}:${state.bridge.port} · Token 前缀：${state.bridge.token.slice(0, 8)}...`;
 
-  if (document.activeElement !== settingGeminiUrl) {
-    settingGeminiUrl.value = state.settings.geminiUrl;
-  }
-  settingRatio.value = state.settings.splitRatio;
-  settingModel.value = state.settings.defaultModel;
-  if (document.activeElement !== settingChromePath) {
-    settingChromePath.value = state.settings.chromePath;
-  }
-  settingAutofocus.checked = state.settings.autoFocusOnSend;
-  settingAutocopy.checked = state.settings.copyToClipboardOnQueue;
+  syncSettingsForm(false);
 
   renderTemplates();
   renderAliases();
@@ -417,13 +481,50 @@ function applyDashboardPayload(payload: unknown): void {
   render();
 }
 
+async function ensureConnected(silent = false): Promise<boolean> {
+  if (connected) return true;
+  if (connectPromise) return connectPromise;
+  connectPromise = (async () => {
+    try {
+      await app.connect();
+      connected = true;
+      const ctx = app.getHostContext();
+      if (ctx?.theme) applyDocumentTheme(ctx.theme);
+      if (ctx?.styles?.variables) applyHostStyleVariables(ctx.styles.variables);
+      return true;
+    } catch (err) {
+      connected = false;
+      connectPromise = null;
+      if (!silent) {
+        showToast(`MCP App 连接失败：${String(err)}`, "error");
+      }
+      return false;
+    }
+  })();
+  return connectPromise;
+}
+
 async function callTool(
   name: string,
   args: Record<string, unknown> = {},
   silent = false,
 ): Promise<Record<string, unknown> | null> {
-  if (busy && !silent) return null;
-  if (!silent) busy = true;
+  if (silent) {
+    if (pollInFlight) return null;
+  } else if (busy) {
+    showToast("上一项操作仍在执行中，请稍候...", "info");
+    return null;
+  }
+
+  const ready = await ensureConnected(silent);
+  if (!ready) return null;
+
+  if (silent) {
+    pollInFlight = true;
+  } else {
+    busy = true;
+    document.body.setAttribute("aria-busy", "true");
+  }
   try {
     const res = await app.callServerTool({ name, arguments: args });
     const structured = (res.structuredContent ?? null) as Record<string, unknown> | null;
@@ -448,13 +549,22 @@ async function callTool(
     }
     return null;
   } finally {
-    if (!silent) busy = false;
+    if (silent) {
+      pollInFlight = false;
+    } else {
+      busy = false;
+      document.body.removeAttribute("aria-busy");
+    }
   }
 }
 
 // 绑定事件
 quickProfileSelect.addEventListener("change", async () => {
-  await callTool("save_settings", { chromeProfileDir: quickProfileSelect.value });
+  const res = await callTool("save_settings", { chromeProfileDir: quickProfileSelect.value });
+  if (res) {
+    settingsDirty = false;
+    syncSettingsForm(true);
+  }
 });
 
 btnLaunchNew.addEventListener("click", async () => {
@@ -478,16 +588,26 @@ btnSnapSplit.addEventListener("click", async () => {
 
 btnToggleRatio.addEventListener("click", async () => {
   const next: SplitRatio = state?.settings.splitRatio === "58/42" ? "50/50" : "58/42";
-  await callTool("save_settings", { splitRatio: next });
+  const res = await callTool("save_settings", { splitRatio: next });
+  if (res) {
+    settingsDirty = false;
+    syncSettingsForm(true);
+  }
 });
 
 btnRestoreLayout.addEventListener("click", async () => {
+  if (!state?.windows.hasSavedLayout || btnRestoreLayout.getAttribute("aria-disabled") === "true") {
+    showToast("暂无可还原的分屏前布局，请先点击「左右分屏」", "warn");
+    return;
+  }
   await callTool("window_action", { action: "restore_layout" });
 });
 
 btnRefresh.addEventListener("click", async () => {
-  await callTool("get_dashboard_state", {});
-  showToast("已刷新窗口与桥接状态", "ok");
+  const res = await callTool("get_dashboard_state", {});
+  if (res) {
+    showToast("已刷新窗口与桥接状态", "ok");
+  }
 });
 
 const toggleSettingsDrawer = (open?: boolean) => {
@@ -495,10 +615,33 @@ const toggleSettingsDrawer = (open?: boolean) => {
   const nextOpen = open !== undefined ? open : isHidden;
   settingsDrawer.classList.toggle("hidden", !nextOpen);
   btnToggleSettings.setAttribute("aria-expanded", String(nextOpen));
+  if (nextOpen) {
+    if (!settingsDirty) {
+      syncSettingsForm(true);
+    }
+    settingsDrawer.scrollIntoView({ behavior: "smooth", block: "nearest" });
+  }
 };
 
 btnToggleSettings.addEventListener("click", () => toggleSettingsDrawer());
 btnCloseSettings.addEventListener("click", () => toggleSettingsDrawer(false));
+
+for (const el of [
+  settingProfile,
+  settingGeminiUrl,
+  settingRatio,
+  settingModel,
+  settingChromePath,
+  settingAutofocus,
+  settingAutocopy,
+]) {
+  el.addEventListener("input", () => {
+    settingsDirty = true;
+  });
+  el.addEventListener("change", () => {
+    settingsDirty = true;
+  });
+}
 
 btnSendGemini.addEventListener("click", async () => {
   const text = draftInput.value.trim();
@@ -562,7 +705,7 @@ btnResetToken.addEventListener("click", async () => {
 });
 
 btnSaveGeneral.addEventListener("click", async () => {
-  await callTool("save_settings", {
+  const res = await callTool("save_settings", {
     chromeProfileDir: settingProfile.value,
     geminiUrl: settingGeminiUrl.value.trim() || "https://gemini.google.com/app",
     splitRatio: settingRatio.value as SplitRatio,
@@ -571,10 +714,20 @@ btnSaveGeneral.addEventListener("click", async () => {
     autoFocusOnSend: settingAutofocus.checked,
     copyToClipboardOnQueue: settingAutocopy.checked,
   });
+  if (res) {
+    settingsDirty = false;
+    syncSettingsForm(true);
+  }
 });
 
 btnAddAlias.addEventListener("click", async () => {
-  if (!state) return;
+  if (!state) {
+    await callTool("get_dashboard_state", {}, true);
+  }
+  if (!state) {
+    showToast("尚未连接到插件服务，请点击「刷新」后重试", "warn");
+    return;
+  }
   const id = aliasIdInput.value.trim();
   const alias = aliasNameInput.value.trim();
   if (!id || !alias) {
@@ -582,13 +735,21 @@ btnAddAlias.addEventListener("click", async () => {
     return;
   }
   const next = { ...state.settings.projectAliases, [id]: alias };
-  await callTool("save_settings", { projectAliases: next });
-  aliasIdInput.value = "";
-  aliasNameInput.value = "";
+  const res = await callTool("save_settings", { projectAliases: next });
+  if (res) {
+    aliasIdInput.value = "";
+    aliasNameInput.value = "";
+  }
 });
 
 btnAddTemplate.addEventListener("click", async () => {
-  if (!state) return;
+  if (!state) {
+    await callTool("get_dashboard_state", {}, true);
+  }
+  if (!state) {
+    showToast("尚未连接到插件服务，请点击「刷新」后重试", "warn");
+    return;
+  }
   const label = tplLabelInput.value.trim();
   const prompt = tplPromptInput.value.trim();
   if (!label || !prompt) {
@@ -599,9 +760,11 @@ btnAddTemplate.addEventListener("click", async () => {
     ...state.settings.templates,
     { id: `tpl-${Date.now().toString(36)}`, label, prompt: `${prompt}\n\n` },
   ];
-  await callTool("save_settings", { templates: next });
-  tplLabelInput.value = "";
-  tplPromptInput.value = "";
+  const res = await callTool("save_settings", { templates: next });
+  if (res) {
+    tplLabelInput.value = "";
+    tplPromptInput.value = "";
+  }
 });
 
 // MCP App 生命周期（遵循 mcp-app-development：先注册回调再 connect）
@@ -617,21 +780,16 @@ app.onhostcontextchanged = (ctx) => {
 };
 
 async function init(): Promise<void> {
-  try {
-    await app.connect();
-    const ctx = app.getHostContext();
-    if (ctx?.theme) applyDocumentTheme(ctx.theme);
-    if (ctx?.styles?.variables) applyHostStyleVariables(ctx.styles.variables);
+  const ready = await ensureConnected(false);
+  if (ready && !state) {
     await callTool("get_dashboard_state", {}, true);
-
-    pollTimer = window.setInterval(() => {
-      if (document.visibilityState === "visible" && !busy) {
-        void callTool("get_dashboard_state", {}, true);
-      }
-    }, 6000);
-  } catch (err) {
-    showToast(`MCP App 初始化失败：${String(err)}`, "error");
   }
+
+  pollTimer = window.setInterval(() => {
+    if (document.visibilityState === "visible" && !busy && !pollInFlight) {
+      void callTool("get_dashboard_state", {}, true);
+    }
+  }, 6000);
 }
 
 window.addEventListener("beforeunload", () => {

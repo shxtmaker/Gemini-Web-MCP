@@ -252,17 +252,26 @@ body {
   transition: transform 120ms ease, background-color 140ms ease, border-color 140ms ease, opacity 140ms ease;
 }
 
-.btn:hover:not(:disabled) {
+.btn:hover:not(:disabled):not([aria-disabled="true"]) {
   border-color: var(--gc-accent);
 }
 
-.btn:active:not(:disabled) {
+.btn:active:not(:disabled):not([aria-disabled="true"]) {
   transform: scale(0.98);
 }
 
-.btn:disabled {
+.btn:disabled,
+.btn[aria-disabled="true"] {
   opacity: 0.45;
   cursor: not-allowed;
+}
+
+.btn:focus-visible,
+.tpl-chip:focus-visible,
+.link-btn:focus-visible,
+.pill-toggle:focus-visible {
+  outline: 2px solid var(--gc-accent);
+  outline-offset: 2px;
 }
 
 .btn-primary {
@@ -434,11 +443,11 @@ code {
   line-height: 1.55;
 }
 
-.draft-textarea:focus,
-.input:focus,
-.select-compact:focus {
+.draft-textarea:focus-visible,
+.input:focus-visible,
+.select-compact:focus-visible {
   outline: 2px solid var(--gc-accent);
-  outline-offset: -1px;
+  outline-offset: 2px;
 }
 
 .composer-footer {

@@ -36681,15 +36681,11 @@ async function copyTextToWindowsClipboard(text) {
   if (process.platform !== "win32") return false;
   return new Promise((resolve) => {
     try {
+      const psScript = "$ProgressPreference='SilentlyContinue';$sr = New-Object System.IO.StreamReader([Console]::OpenStandardInput(), [System.Text.Encoding]::UTF8);$inputText = $sr.ReadToEnd();Set-Clipboard -Value $inputText";
+      const encoded = Buffer.from(psScript, "utf16le").toString("base64");
       const child = (0, import_node_child_process.spawn)(
         "powershell.exe",
-        [
-          "-NoLogo",
-          "-NoProfile",
-          "-NonInteractive",
-          "-Command",
-          "$inputText = [Console]::In.ReadToEnd(); Set-Clipboard -Value $inputText"
-        ],
+        ["-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded],
         { stdio: ["pipe", "ignore", "ignore"], windowsHide: true }
       );
       const timer = setTimeout(() => {
@@ -37595,7 +37591,12 @@ function registerGeminiChatMcp(server, deps) {
           {
             uri: APP_URI,
             mimeType: L,
-            text: html
+            text: html,
+            _meta: {
+              ui: {
+                prefersBorder: false
+              }
+            }
           }
         ]
       };
@@ -37928,12 +37929,12 @@ function registerGeminiChatMcp(server, deps) {
       title: "Get Pending Gemini Handoffs",
       description: "\u8BFB\u53D6\u4ECE\u7F51\u9875\u7248 gemini.google.com \u8F6C\u4EA4\u5230 Antigravity \u7684\u5F85\u5904\u7406\u8BA8\u8BBA\u4E0A\u4E0B\u6587\u961F\u5217\uFF08\u4F9B /gemini-handoff \u6280\u80FD\u62C9\u53D6\u6267\u884C\uFF09\u3002",
       inputSchema: external_exports.object({
-        limit: external_exports.number().int().min(1).max(20).optional(),
+        limit: external_exports.number().optional(),
         includeConsumed: external_exports.boolean().optional()
       })
     },
     async (args) => {
-      const limit = args.limit ?? 5;
+      const limit = Math.max(1, Math.min(20, Math.floor(args.limit ?? 5)));
       const all = deps.store.listHandoffs();
       const filtered = args.includeConsumed ? all.slice(0, limit) : all.filter((h) => h.status === "queued").slice(0, limit);
       return {
@@ -38071,6 +38072,7 @@ function selectAntigravityWindow(entries) {
 }
 var WIN32_PS_PREAMBLE = `
 $ProgressPreference = 'SilentlyContinue'
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 Add-Type @"
 using System;
 using System.Text;
@@ -38090,7 +38092,7 @@ public class AgyWin32 {
   [DllImport("user32.dll")] public static extern bool BringWindowToTop(IntPtr hWnd);
   [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int X, int Y, int cx, int cy, uint uFlags);
   [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetWindowText(IntPtr hWnd, StringBuilder lpString, int nMaxCount);
-  [DllImport("user32.dll")] public static extern int GetWindowTextLength(IntPtr hWnd);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetWindowTextLength(IntPtr hWnd);
   [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetClassName(IntPtr hWnd, StringBuilder lpClassName, int nMaxCount);
   [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
   [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);
@@ -38168,12 +38170,48 @@ public class AgyWin32 {
 }
 "@
 `;
+var WIN32_PS_WORKER = `${WIN32_PS_PREAMBLE}
+$sr = New-Object System.IO.StreamReader([Console]::OpenStandardInput(), [System.Text.Encoding]::UTF8)
+while ($null -ne ($line = $sr.ReadLine())) {
+  $trimmed = $line.Trim()
+  if ($trimmed -eq '') { continue }
+  if ($trimmed -eq 'EXIT') { break }
+  $sepIdx = $trimmed.IndexOf(' ')
+  if ($sepIdx -le 0) { continue }
+  $reqId = $trimmed.Substring(0, $sepIdx)
+  $b64 = $trimmed.Substring($sepIdx + 1)
+  try {
+    $cmd = [System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($b64))
+    $res = Invoke-Expression $cmd
+    if ($null -eq $res) {
+      $outStr = ''
+    } elseif ($res -is [string]) {
+      $outStr = $res
+    } else {
+      $outStr = ($res | Out-String).TrimEnd("\`r", "\`n")
+    }
+    $outB64 = [Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes($outStr))
+    [Console]::WriteLine("OK $reqId $outB64")
+  } catch {
+    $errStr = $_.Exception.Message
+    $errB64 = [Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes($errStr))
+    [Console]::WriteLine("ERR $reqId $errB64")
+  }
+  [Console]::Out.Flush()
+}
+`;
 var WindowManager = class {
   store;
   lastGeminiHwnd = null;
   lastLaunchedProfile = "";
   extensionHintTitle = "";
   cachedChromePath = void 0;
+  psWorker = null;
+  psStdoutBuf = "";
+  psReqSeq = 0;
+  psPending = /* @__PURE__ */ new Map();
+  psQueue = Promise.resolve();
+  psIdleTimer = null;
   constructor(store) {
     this.store = store;
   }
@@ -38182,17 +38220,122 @@ var WindowManager = class {
       this.extensionHintTitle = title.trim();
     }
   }
-  async runPowerShell(body) {
-    if (process.platform !== "win32") return "";
-    const full = `${WIN32_PS_PREAMBLE}
-${body}`;
-    const encoded = Buffer.from(full, "utf16le").toString("base64");
-    const { stdout } = await execFileAsync(
+  dispose() {
+    if (this.psIdleTimer) {
+      clearTimeout(this.psIdleTimer);
+      this.psIdleTimer = null;
+    }
+    this.teardownWorker(new Error("WindowManager disposed"));
+  }
+  teardownWorker(reason) {
+    const worker = this.psWorker;
+    this.psWorker = null;
+    this.psStdoutBuf = "";
+    for (const [id, entry] of this.psPending) {
+      clearTimeout(entry.timer);
+      entry.reject(reason || new Error(`PowerShell worker exited before completing ${id}`));
+    }
+    this.psPending.clear();
+    if (worker) {
+      try {
+        worker.stdin.end();
+      } catch {
+      }
+      try {
+        worker.kill();
+      } catch {
+      }
+    }
+  }
+  bumpIdleTimer() {
+    if (this.psIdleTimer) clearTimeout(this.psIdleTimer);
+    this.psIdleTimer = setTimeout(() => {
+      if (this.psPending.size === 0) {
+        this.teardownWorker();
+      }
+    }, 6e4);
+    this.psIdleTimer.unref();
+  }
+  ensureWorker() {
+    if (this.psWorker && !this.psWorker.killed && this.psWorker.exitCode === null) {
+      return this.psWorker;
+    }
+    const encoded = Buffer.from(WIN32_PS_WORKER, "utf16le").toString("base64");
+    const child = (0, import_node_child_process2.spawn)(
       "powershell.exe",
       ["-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded],
-      { timeout: 2e4, windowsHide: true }
+      { stdio: ["pipe", "pipe", "pipe"], windowsHide: true }
     );
-    return stdout.trim();
+    this.psWorker = child;
+    this.psStdoutBuf = "";
+    child.stdout.setEncoding("utf8");
+    child.stdout.on("data", (chunk) => {
+      this.psStdoutBuf += chunk;
+      let idx;
+      while ((idx = this.psStdoutBuf.indexOf("\n")) >= 0) {
+        const line = this.psStdoutBuf.slice(0, idx).replace(/\r$/, "");
+        this.psStdoutBuf = this.psStdoutBuf.slice(idx + 1);
+        const m = line.match(/^(OK|ERR)\s+(\S+)\s*(.*)$/);
+        if (!m) continue;
+        const [, kind, reqId, payloadB64] = m;
+        const pending = this.psPending.get(reqId);
+        if (!pending) continue;
+        this.psPending.delete(reqId);
+        clearTimeout(pending.timer);
+        const text = payloadB64 ? Buffer.from(payloadB64, "base64").toString("utf8") : "";
+        if (kind === "OK") {
+          pending.resolve(text.trim());
+        } else {
+          pending.reject(new Error(text || "PowerShell command failed"));
+        }
+      }
+    });
+    child.stderr.on("data", () => {
+    });
+    child.on("exit", () => {
+      if (this.psWorker === child) {
+        this.teardownWorker(new Error("PowerShell Win32 worker exited unexpectedly"));
+      }
+    });
+    child.on("error", (err) => {
+      if (this.psWorker === child) {
+        this.teardownWorker(err instanceof Error ? err : new Error(String(err)));
+      }
+    });
+    return child;
+  }
+  runPowerShell(body) {
+    if (process.platform !== "win32") return Promise.resolve("");
+    const run = async () => {
+      const worker = this.ensureWorker();
+      const reqId = `r${++this.psReqSeq}`;
+      const b64 = Buffer.from(body, "utf8").toString("base64");
+      const result = await new Promise((resolve, reject) => {
+        const timer = setTimeout(() => {
+          this.psPending.delete(reqId);
+          this.teardownWorker(new Error("PowerShell Win32 command timed out"));
+          reject(new Error("PowerShell Win32 command timed out"));
+        }, 15e3);
+        this.psPending.set(reqId, { resolve, reject, timer });
+        try {
+          worker.stdin.write(`${reqId} ${b64}
+`, "utf8");
+        } catch (err) {
+          clearTimeout(timer);
+          this.psPending.delete(reqId);
+          this.teardownWorker(err instanceof Error ? err : new Error(String(err)));
+          reject(err instanceof Error ? err : new Error(String(err)));
+        }
+      });
+      this.bumpIdleTimer();
+      return result;
+    };
+    const next = this.psQueue.then(run, run);
+    this.psQueue = next.then(
+      () => void 0,
+      () => void 0
+    );
+    return next;
   }
   async resolveChromePath() {
     const custom2 = this.store.getSettings().chromePath;
@@ -38204,7 +38347,7 @@ ${body}`;
     }
     if (process.platform === "win32") {
       try {
-        const regCmd = "$ErrorActionPreference='SilentlyContinue';$p=(Get-ItemProperty 'HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\App Paths\\chrome.exe').'(default)';if(-not $p){$p=(Get-ItemProperty 'HKCU:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\App Paths\\chrome.exe').'(default)'};if($p){Write-Output $p}";
+        const regCmd = "$ErrorActionPreference='SilentlyContinue';[Console]::OutputEncoding=[System.Text.Encoding]::UTF8;$p=(Get-ItemProperty 'HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\App Paths\\chrome.exe').'(default)';if(-not $p){$p=(Get-ItemProperty 'HKCU:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\App Paths\\chrome.exe').'(default)'};if($p){Write-Output $p}";
         const { stdout } = await execFileAsync(
           "powershell.exe",
           ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", regCmd],
@@ -38321,6 +38464,9 @@ ${body}`;
     const targetProfile = opts?.profileDir !== void 0 ? opts.profileDir.trim() : settings.chromeProfileDir;
     const profileChanged = Boolean(targetProfile) && Boolean(this.lastLaunchedProfile) && targetProfile !== this.lastLaunchedProfile;
     const beforeEntries = await this.listWindows().catch(() => []);
+    if (opts?.forceNew || profileChanged) {
+      this.lastGeminiHwnd = null;
+    }
     const existing = opts?.forceNew || profileChanged ? void 0 : selectGeminiWindow(beforeEntries, {
       preferredHwnd: this.lastGeminiHwnd,
       extensionHintTitle: this.extensionHintTitle
@@ -38538,7 +38684,7 @@ ${body}`;
 };
 
 // src/server.ts
-var APP_VERSION = "0.1.0";
+var APP_VERSION = "0.1.1";
 var CURRENT_DIR = typeof __dirname !== "undefined" ? __dirname : process.cwd();
 function parseDataDir() {
   const arg = process.argv.find((a) => a.startsWith("--data-dir="));
@@ -38570,7 +38716,11 @@ async function main() {
     apiClient,
     windowManager
   });
+  let shuttingDown = false;
   const shutdown = async () => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    windowManager.dispose();
     await bridge.stop().catch(() => {
     });
     await server.close().catch(() => {
@@ -38579,6 +38729,7 @@ async function main() {
   };
   process.on("SIGINT", () => void shutdown());
   process.on("SIGTERM", () => void shutdown());
+  process.stdin.on("end", () => void shutdown());
   const transport = new StdioServerTransport();
   await server.connect(transport);
 }

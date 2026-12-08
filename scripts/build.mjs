@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import vm from "node:vm";
 import zlib from "node:zlib";
 import { fileURLToPath } from "node:url";
 import * as esbuild from "esbuild";
@@ -142,13 +143,30 @@ async function buildMcpAppHtml() {
     minify: true,
     logLevel: "warning",
   });
-  const jsCode = uiRes.outputFiles[0].text.replace(/<\/script>/gi, "<\\/script>");
-  const cssCode = fs.readFileSync(path.join(ROOT, "ui", "styles.css"), "utf8");
+  const jsCode = uiRes.outputFiles[0].text.replace(/<\/script/gi, "<\\/script");
+  const cssCode = fs
+    .readFileSync(path.join(ROOT, "ui", "styles.css"), "utf8")
+    .replace(/<\/style/gi, "<\\/style");
   const template = fs.readFileSync(path.join(ROOT, "ui", "index.html"), "utf8");
 
+  // 必须使用函数返回值，防止 JS/CSS 中的 $`、$&、$'、$$ 被 String.prototype.replace 误当作替换模板展开
   const html = template
-    .replace("<!-- INLINE_STYLE_PLACEHOLDER -->", `<style>\n${cssCode}\n</style>`)
-    .replace("<!-- INLINE_SCRIPT_PLACEHOLDER -->", `<script>\n${jsCode}\n</script>`);
+    .replace("<!-- INLINE_STYLE_PLACEHOLDER -->", () => `<style>\n${cssCode}\n</style>`)
+    .replace("<!-- INLINE_SCRIPT_PLACEHOLDER -->", () => `<script>\n${jsCode}\n</script>`);
+
+  if (
+    html.includes("<!-- INLINE_STYLE_PLACEHOLDER -->") ||
+    html.includes("<!-- INLINE_SCRIPT_PLACEHOLDER -->")
+  ) {
+    throw new Error("[build] dist/app.html 占位符替换不完整");
+  }
+
+  const scriptMatches = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)];
+  if (scriptMatches.length !== 1) {
+    throw new Error(`[build] dist/app.html 预期包含 1 个内联 <script>，实际为 ${scriptMatches.length}`);
+  }
+  // 校验内联脚本语法完整，杜绝打包损坏导致全部按钮失效
+  new vm.Script(scriptMatches[0][1], { filename: "dist/app.html#<script>" });
 
   fs.writeFileSync(path.join(DIST_DIR, "app.html"), html, "utf8");
 }

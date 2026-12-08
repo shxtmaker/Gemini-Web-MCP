@@ -33,7 +33,9 @@ let bridgeConnected = false;
 let toastTimer: number | null = null;
 let mountQueued = false;
 let pollTimer: number | null = null;
+let replyObserver: MutationObserver | null = null;
 let currentDraft: HandoffDraft | null = null;
+let lastFocusedBeforeDrawer: HTMLElement | null = null;
 const processedInboxIds = new Set<string>();
 
 const SHADOW_STYLES = `
@@ -288,13 +290,14 @@ function updateConnectionIndicator(connected: boolean): void {
 
 function ensureShadowUi(): void {
   if (shadowRoot) return;
-  let host = document.getElementById(SHADOW_HOST_ID);
-  if (!host) {
-    host = document.createElement("div");
-    host.id = SHADOW_HOST_ID;
-    host.setAttribute("data-agy-injected", "1");
-    document.documentElement.appendChild(host);
+  const staleHost = document.getElementById(SHADOW_HOST_ID);
+  if (staleHost) {
+    staleHost.remove();
   }
+  const host = document.createElement("div");
+  host.id = SHADOW_HOST_ID;
+  host.setAttribute("data-agy-injected", "1");
+  document.documentElement.appendChild(host);
   shadowRoot = host.attachShadow({ mode: "open" });
 
   const style = document.createElement("style");
@@ -324,8 +327,19 @@ function ensureShadowUi(): void {
   btnBackAgy.className = "cap-btn cap-btn-ghost";
   btnBackAgy.textContent = "回 AGY";
   btnBackAgy.title = "切回 Antigravity 窗口";
-  btnBackAgy.addEventListener("click", () => {
-    void chrome.runtime.sendMessage({ type: "FOCUS_ANTIGRAVITY" });
+  btnBackAgy.addEventListener("click", async () => {
+    try {
+      const res = (await chrome.runtime.sendMessage({ type: "FOCUS_ANTIGRAVITY" })) as {
+        ok?: boolean;
+        error?: string;
+        data?: { message?: string };
+      };
+      if (!res?.ok) {
+        showToast(res?.error || res?.data?.message || "切回 Antigravity 失败，请确认扩展已配对", "error");
+      }
+    } catch {
+      showToast("扩展连接已重置，请刷新当前 Gemini 页面后重试", "error");
+    }
   });
 
   capsule.append(statusDotEl, statusLabelEl, btnWhole, btnBackAgy);
@@ -345,10 +359,20 @@ function ensureShadowUi(): void {
 
   const drawer = document.createElement("div");
   drawer.className = "drawer";
+  drawer.setAttribute("role", "dialog");
+  drawer.setAttribute("aria-modal", "true");
+  drawer.setAttribute("aria-labelledby", "agy-drawer-title");
+  drawer.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") {
+      e.preventDefault();
+      closeDrawer();
+    }
+  });
 
   const head = document.createElement("div");
   head.className = "drawer-head";
   const h2 = document.createElement("h2");
+  h2.id = "agy-drawer-title";
   h2.textContent = "转交到 Antigravity Agent";
   const closeBtn = document.createElement("button");
   closeBtn.type = "button";
@@ -449,11 +473,17 @@ function ensureShadowUi(): void {
 function closeDrawer(): void {
   drawerOverlayEl?.classList.remove("open");
   currentDraft = null;
+  if (lastFocusedBeforeDrawer && lastFocusedBeforeDrawer.isConnected) {
+    lastFocusedBeforeDrawer.focus();
+  }
+  lastFocusedBeforeDrawer = null;
 }
 
 async function openDrawer(draft: HandoffDraft): Promise<void> {
   ensureShadowUi();
   if (!shadowRoot || !drawerOverlayEl) return;
+  lastFocusedBeforeDrawer =
+    document.activeElement instanceof HTMLElement ? document.activeElement : null;
   currentDraft = draft;
 
   const titleInput = shadowRoot.getElementById("agy-title") as HTMLInputElement;
@@ -472,8 +502,9 @@ async function openDrawer(draft: HandoffDraft): Promise<void> {
   projSelect.appendChild(defaultOpt);
 
   drawerOverlayEl.classList.add("open");
+  titleInput.focus();
 
-  const res = (await chrome.runtime.sendMessage({ type: "GET_PROJECTS" })) as {
+  type GetProjectsResponse = {
     ok: boolean;
     data?: {
       mode?: string;
@@ -482,6 +513,14 @@ async function openDrawer(draft: HandoffDraft): Promise<void> {
     };
     error?: string;
   };
+  let res: GetProjectsResponse | null = null;
+  try {
+    res = (await chrome.runtime.sendMessage({ type: "GET_PROJECTS" })) as GetProjectsResponse;
+  } catch {
+    updateConnectionIndicator(false);
+    sub.textContent = "扩展上下文已更新，请刷新当前 Gemini 页面后重试。";
+    return;
+  }
 
   if (res?.ok && res.data) {
     updateConnectionIndicator(true);
@@ -544,6 +583,8 @@ async function submitDrawer(): Promise<void> {
     } else {
       showToast(res?.error || "转交失败，请检查 Antigravity 配对状态", "error");
     }
+  } catch {
+    showToast("扩展连接已重置，请刷新当前 Gemini 页面后重试", "error");
   } finally {
     confirmBtn.disabled = false;
     confirmBtn.textContent = "确认转交 Agent";
@@ -718,6 +759,14 @@ async function pollHeartbeatAndInbox(): Promise<void> {
   }
 }
 
+function ensureMutationObserver(): void {
+  if (replyObserver || !document.body) return;
+  replyObserver = new MutationObserver(() => {
+    scheduleMountReplyButtons();
+  });
+  replyObserver.observe(document.body, { childList: true, subtree: true });
+}
+
 async function bootstrap(): Promise<void> {
   try {
     const res = (await chrome.runtime.sendMessage({ type: "GET_CONFIG" })) as {
@@ -732,11 +781,7 @@ async function bootstrap(): Promise<void> {
   if (injectEnabled) {
     ensureShadowUi();
     scheduleMountReplyButtons();
-
-    const observer = new MutationObserver(() => {
-      scheduleMountReplyButtons();
-    });
-    observer.observe(document.body, { childList: true, subtree: true });
+    ensureMutationObserver();
   }
 
   chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
@@ -752,6 +797,7 @@ async function bootstrap(): Promise<void> {
       if (injectEnabled) {
         ensureShadowUi();
         scheduleMountReplyButtons();
+        ensureMutationObserver();
       }
       sendResponse({ ok: true });
       return true;

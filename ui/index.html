@@ -78,7 +78,13 @@
                 58/42
               </button>
             </div>
-            <button id="btn-restore-layout" class="btn btn-secondary" type="button" disabled>
+            <button
+              id="btn-restore-layout"
+              class="btn btn-secondary"
+              type="button"
+              aria-disabled="true"
+              title="请先点击「左右分屏」，之后即可还原分屏前布局"
+            >
               还原布局
             </button>
             <button id="btn-refresh" class="btn btn-ghost" type="button" title="刷新窗口与桥接状态">
@@ -109,7 +115,7 @@
             </span>
           </div>
 
-          <div class="template-bar" id="template-bar" aria-label="常用 Prompt 模板"></div>
+          <div class="template-bar" id="template-bar" role="group" aria-label="常用 Prompt 模板"></div>
 
           <textarea
             id="draft-input"

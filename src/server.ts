@@ -7,7 +7,7 @@ import { registerGeminiChatMcp, resolveUiHtmlPath } from "./mcp-tools.js";
 import { StateStore } from "./store.js";
 import { WindowManager } from "./window-manager.js";
 
-const APP_VERSION = "0.1.0";
+const APP_VERSION = "0.1.1";
 const CURRENT_DIR = typeof __dirname !== "undefined" ? __dirname : process.cwd();
 
 function parseDataDir(): string {
@@ -45,7 +45,11 @@ async function main(): Promise<void> {
     windowManager,
   });
 
+  let shuttingDown = false;
   const shutdown = async () => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    windowManager.dispose();
     await bridge.stop().catch(() => {});
     await server.close().catch(() => {});
     process.exit(0);
@@ -53,6 +57,7 @@ async function main(): Promise<void> {
 
   process.on("SIGINT", () => void shutdown());
   process.on("SIGTERM", () => void shutdown());
+  process.stdin.on("end", () => void shutdown());
 
   const transport = new StdioServerTransport();
   await server.connect(transport);

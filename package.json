@@ -1,6 +1,6 @@
 {
   "name": "antigravity-gemini-chat",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "private": true,
   "type": "module",
   "description": "连接网页版 gemini.google.com 与 Antigravity 的双向 Chat 中枢与 Chrome MV3 伴生扩展",

@@ -1,7 +1,7 @@
 {
   "name": "antigravity-gemini-chat",
   "displayName": "Gemini Chat",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "连接网页版 gemini.google.com 与 Antigravity 的双向 Chat 中枢，支持独立伴生窗一键切换、Chrome 多账号 Profile 选择、左右分屏与上下文一键转 Agent。",
   "logo": "assets/logo.svg",
   "suggestedPrompts": [

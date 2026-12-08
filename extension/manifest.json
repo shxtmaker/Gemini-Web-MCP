@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Antigravity Gemini Chat Bridge",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "将网页版 gemini.google.com 的整段对话、单条回复或划词一键转交到 Antigravity Agent，并接收来自 Antigravity 左侧栏的草稿安全预填。",
   "permissions": ["storage", "contextMenus", "tabs"],
   "host_permissions": [

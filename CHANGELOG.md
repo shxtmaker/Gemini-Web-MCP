@@ -1,5 +1,23 @@
 # 更新日志 (Changelog)
 
+## V0.1.1 (2026-12-08)
+
+修复 Antigravity 左侧栏 MCP App 界面所有按钮无响应的核心构建缺陷，并加固窗口编排、编码与扩展交互可靠性。
+
+### 问题修复
+- **修复构建产物 `dist/app.html` 内联脚本语法损坏（导致全部按钮失效）**：`scripts/build.mjs` 使用字符串形式 `String.prototype.replace` 注入打包后的 JS 时，将 `@modelcontextprotocol/ext-apps`（内含 Zod 正则模板中的 `` $` ``）误展开为整段前置 HTML，导致 `<script>` 解析报 `SyntaxError`、全部事件监听未能绑定。现已改为函数替换，并在构建阶段自动执行 `vm.Script` 语法校验与占位符完整性断言。
+- **加固 MCP App 左侧栏按钮交互与状态同步**：
+  - 增加 `ensureConnected()` 序列化连接保护，防止握手完成前点击按钮竞态；为 6 秒后台轮询增加并发锁（`pollInFlight`）防止请求堆积；操作进行中点击给出明确提示而非静默丢弃。
+  - 修复后台轮询每隔 6 秒无条件重建 DOM 导致下拉框被收起、未保存设置被覆盖、已展开转交记录被折叠的问题。
+  - 为「还原布局」提供 `aria-disabled` 聚焦与点击引导提示；修复「刷新」失败时错误提示被覆盖、未加载状态点击「添加别名/模板」无反馈的问题；点击「配对与设置」展开时自动滚动到可视区。
+- **修复 Windows 中文窗口标题与剪贴板乱码及高频编译卡顿**：
+  - `WindowManager` 升级为常驻轻量 UTF-8 PowerShell Win32 Worker，避免每 6 秒及启动轮询反复拉起 `powershell.exe` 重新编译 C#，显著降低按钮响应延迟并避免超时。
+  - 修复 `copyTextToWindowsClipboard` 在中文 Windows 下读取标准输入未指定 UTF-8 导致的剪贴板中文乱码。
+  - 精简 `get_pending_gemini_handoffs` 参数 Schema（并在处理函数内做范围裁剪），提升宿主参数 Schema 兼容性。
+- **加固 Chrome MV3 扩展按钮反馈与边界处理**：
+  - 为网页胶囊「回 AGY」按钮补充错误 Toast 反馈；为确认抽屉补充 `role="dialog"`、`Escape` 关闭与焦点恢复；修复扩展热重载后重复挂载 Shadow DOM 报错及后开启注入开关未绑定 `MutationObserver` 的问题；为扩展弹窗 `sendMessage` 补充异常捕获。
+- **新增端到端自动化验证**：新增 `test/mcp-app-e2e.test.ts`，覆盖 `dist/app.html` 语法完整性、MCP 全工具链读写与常驻 Win32 Worker 测试（19/19 全部通过）。
+
 ## V0.1.0 (2026-12-08)
 
 首个完整可安装版本，面向 **Windows + Google Chrome + Antigravity 2.0 桌面端**，提供零改盘、合规复用同账号网页版 `gemini.google.com` 额度的双向 Chat 中枢。

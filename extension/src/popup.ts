@@ -16,20 +16,24 @@ function setStatus(state: "ok" | "err" | "idle", label: string, detail: string):
 
 async function testConnection(): Promise<void> {
   setStatus("idle", "连接中", "正在向本机 Bridge 发送心跳校验...");
-  const res = (await chrome.runtime.sendMessage({ type: "CHECK_HEALTH" })) as {
-    ok: boolean;
-    data?: { port?: number; mode?: string; version?: string };
-    error?: string;
-  };
-  if (res?.ok && res.data) {
-    const modeLabel = res.data.mode === "direct_ls" ? "会话直发模式" : "合规队列模式";
-    setStatus(
-      "ok",
-      "已连接",
-      `已连接到 127.0.0.1:${res.data.port}（v${res.data.version || "0.1.0"} · ${modeLabel}）`,
-    );
-  } else {
-    setStatus("err", "未连接", res?.error || "连接失败，请确认 Antigravity 插件已启用并粘贴最新配对码。");
+  try {
+    const res = (await chrome.runtime.sendMessage({ type: "CHECK_HEALTH" })) as {
+      ok: boolean;
+      data?: { port?: number; mode?: string; version?: string };
+      error?: string;
+    };
+    if (res?.ok && res.data) {
+      const modeLabel = res.data.mode === "direct_ls" ? "会话直发模式" : "合规队列模式";
+      setStatus(
+        "ok",
+        "已连接",
+        `已连接到 127.0.0.1:${res.data.port}（v${res.data.version || "0.1.1"} · ${modeLabel}）`,
+      );
+    } else {
+      setStatus("err", "未连接", res?.error || "连接失败，请确认 Antigravity 插件已启用并粘贴最新配对码。");
+    }
+  } catch (err) {
+    setStatus("err", "通信异常", `无法联系扩展后台服务：${String(err)}`);
   }
 }
 
@@ -59,6 +63,8 @@ btnSavePair.addEventListener("click", async () => {
     } else {
       setStatus("err", "配对失败", res?.error || "无法验证配对码，请重新复制再试。");
     }
+  } catch (err) {
+    setStatus("err", "配对失败", `扩展后台通信异常：${String(err)}`);
   } finally {
     btnSavePair.disabled = false;
   }
@@ -88,17 +94,21 @@ btnOpenGemini.addEventListener("click", async () => {
 });
 
 async function initPopup(): Promise<void> {
-  const res = (await chrome.runtime.sendMessage({ type: "GET_CONFIG" })) as {
-    ok: boolean;
-    config?: { token?: string; port?: number; injectUi?: boolean };
-  };
-  if (res?.ok && res.config) {
-    toggleInject.checked = res.config.injectUi !== false;
-    if (res.config.token) {
-      await testConnection();
-    } else {
-      setStatus("idle", "待配对", "请粘贴来自 Antigravity 左侧栏「配对与设置」的配对码。");
+  try {
+    const res = (await chrome.runtime.sendMessage({ type: "GET_CONFIG" })) as {
+      ok: boolean;
+      config?: { token?: string; port?: number; injectUi?: boolean };
+    };
+    if (res?.ok && res.config) {
+      toggleInject.checked = res.config.injectUi !== false;
+      if (res.config.token) {
+        await testConnection();
+      } else {
+        setStatus("idle", "待配对", "请粘贴来自 Antigravity 左侧栏「配对与设置」的配对码。");
+      }
     }
+  } catch (err) {
+    setStatus("err", "初始化失败", `读取扩展配置失败：${String(err)}`);
   }
 }
 
