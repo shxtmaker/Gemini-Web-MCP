@@ -531,17 +531,48 @@ async def test_real_mcp_stdio_all_five_tools_and_dr_not_found(tmp_path: Path) ->
         async with ClientSession(read_stream, write_stream) as session:
             init_res = await session.initialize()
             assert init_res.server_info.name == "gemini-web"
+            assert init_res.server_info.version == "1.2.0"
 
             tools_res = await session.list_tools()
             tools_by_name = {t.name: t for t in tools_res.tools}
-            expected_tools = {
+            expected_core_tools = {
                 "ask",
                 "chat",
                 "deep_research_start",
                 "deep_research_result",
                 "status",
             }
-            assert set(tools_by_name.keys()) == expected_tools
+            expected_model_tools = expected_core_tools | {"open_settings"}
+            expected_app_only_tools = {
+                "app_get_snapshot",
+                "app_verify_cookies",
+                "app_import_cookies_clipboard",
+                "app_import_cookies_file",
+                "app_import_cookies_text",
+                "app_clear_cookies",
+                "app_bridge_control",
+                "app_copy_pairing_string",
+                "app_get_pairing_info",
+                "app_rotate_bridge_token",
+                "app_save_settings",
+            }
+
+            model_visible_names: set[str] = set()
+            app_only_names: set[str] = set()
+            for name, tool in tools_by_name.items():
+                meta = getattr(tool, "meta", None) or {}
+                ui_meta = meta.get("ui") if isinstance(meta, dict) else None
+                visibility = ui_meta.get("visibility") if isinstance(ui_meta, dict) else None
+                if visibility == ["app"]:
+                    app_only_names.add(name)
+                else:
+                    model_visible_names.add(name)
+
+            assert model_visible_names == expected_model_tools
+            assert app_only_names == expected_app_only_tools
+            for core_name in expected_core_tools:
+                core_meta = getattr(tools_by_name[core_name], "meta", None) or {}
+                assert "ui" not in core_meta, f"核心工具 {core_name} 不应附带 UI meta"
 
             # 确认全部工具的 input_schema 正确隐藏内部 ctx 参数
             for name, tool in tools_by_name.items():

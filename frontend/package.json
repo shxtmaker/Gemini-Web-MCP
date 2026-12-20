@@ -1,0 +1,22 @@
+{
+  "name": "gemini-web-mcp-frontend",
+  "version": "1.2.0",
+  "private": true,
+  "description": "Gemini-Web-MCP MCP App 配置面板与跨浏览器配套扩展统一构建工程",
+  "type": "module",
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "typecheck": "tsc --noEmit",
+    "sign:firefox": "node scripts/sign-firefox.mjs",
+    "lint:firefox": "node scripts/sign-firefox.mjs --lint-only"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/ext-apps": "^1.0.1"
+  },
+  "devDependencies": {
+    "@types/chrome": "^0.0.312",
+    "esbuild": "^0.25.0",
+    "typescript": "^5.8.2",
+    "web-ext": "^8.3.0"
+  }
+}

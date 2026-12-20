@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="color-scheme" content="light dark" />
+    <title>Gemini Web 配置面板</title>
+    <style>/*__INLINE_CSS__*/</style>
+  </head>
+  <body>
+    <div id="app-root" class="app-shell">
+      <header class="app-header">
+        <div class="header-top">
+          <div class="brand-group">
+            <div class="brand-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" width="18" height="18" fill="none">
+                <path
+                  d="M12 2.5C13.3 7.6 16.4 10.7 21.5 12C16.4 13.3 13.3 16.4 12 21.5C10.7 16.4 7.6 13.3 2.5 12C7.6 10.7 10.7 7.6 12 2.5Z"
+                  fill="currentColor"
+                />
+              </svg>
+            </div>
+            <div class="brand-text">
+              <div class="brand-title-row">
+                <h1 class="brand-title">Gemini Web 配置面板</h1>
+                <span id="header-version" class="badge badge-neutral">v1.2.0</span>
+              </div>
+              <p class="brand-subtitle">专用副账号隔离 · 零明文入模 · 扩展桥接同步</p>
+            </div>
+          </div>
+
+          <div class="header-actions">
+            <button id="btn-header-refresh" type="button" class="btn btn-secondary btn-sm">
+              刷新快照
+            </button>
+            <button id="btn-header-verify" type="button" class="btn btn-primary btn-sm">
+              立即在线校验
+            </button>
+          </div>
+        </div>
+
+        <div id="status-strip" class="status-strip" aria-live="polite"></div>
+
+        <nav class="tab-bar" role="tablist" aria-label="配置功能分区">
+          <button
+            id="tab-diagnostics"
+            type="button"
+            class="tab-btn is-active"
+            role="tab"
+            aria-selected="true"
+            data-section="diagnostics"
+          >
+            <span class="tab-dot" id="dot-diagnostics"></span>
+            <span>认证与诊断</span>
+          </button>
+          <button
+            id="tab-cookies"
+            type="button"
+            class="tab-btn"
+            role="tab"
+            aria-selected="false"
+            data-section="cookies"
+          >
+            <span class="tab-dot" id="dot-cookies"></span>
+            <span>Cookie 管理</span>
+          </button>
+          <button
+            id="tab-bridge"
+            type="button"
+            class="tab-btn"
+            role="tab"
+            aria-selected="false"
+            data-section="bridge"
+          >
+            <span class="tab-dot" id="dot-bridge"></span>
+            <span>扩展同步通道</span>
+          </button>
+          <button
+            id="tab-settings"
+            type="button"
+            class="tab-btn"
+            role="tab"
+            aria-selected="false"
+            data-section="settings"
+          >
+            <span class="tab-dot" id="dot-settings"></span>
+            <span>运行参数</span>
+          </button>
+        </nav>
+      </header>
+
+      <div id="toast-region" class="toast-region" aria-live="polite"></div>
+
+      <main id="main-content" class="app-main">
+        <div class="loading-card">
+          <div class="spinner" aria-hidden="true"></div>
+          <p class="muted">正在连接 MCP 服务端并加载脱敏配置快照…</p>
+        </div>
+      </main>
+    </div>
+
+    <script>/*__INLINE_JS__*/</script>
+  </body>
+</html>

@@ -1,9 +1,10 @@
 # 敏感凭据、Cookie 与运行时状态文件（严禁提交）
 .env
 .env.*
-*cookie*.json
 cookies.json
+*cookies-export*.json
 .cached_cookies_*
+bridge.json
 *.pem
 *.key
 *.p12
@@ -21,10 +22,15 @@ __pycache__/
 *.py[cod]
 *$py.class
 *.egg-info/
-dist/
+/dist/
 build/
 .pytest_cache/
 .ruff_cache/
+
+# 前端构建依赖与扩展签名临时目录
+node_modules/
+.web-ext-artifacts/
+*.xpi.tmp
 
 # 本地研究报告与临时输出
 reports/

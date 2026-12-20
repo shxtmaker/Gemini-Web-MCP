@@ -79,6 +79,10 @@ class SessionJanitor:
         self._last_skipped_reason: str | None = None
         self._last_error: str | None = None
 
+    def update_settings(self, new_settings: Settings) -> None:
+        """热更新后台清理器配置（即时生效 session_ttl_days 等参数）。"""
+        self.settings = new_settings
+
     def _harden_storage_permissions_sync(self) -> int:
         """同步加固核心目录与已有数据文件权限（绝不记录含 1PSID 的缓存文件名）。"""
         hardened = 0
@@ -99,6 +103,7 @@ class SessionJanitor:
             self.settings.tasks_file,
             self.settings.usage_file,
             self.settings.config_file,
+            self.settings.bridge_file,
         )
         for fp in known_files:
             if fp.is_file():

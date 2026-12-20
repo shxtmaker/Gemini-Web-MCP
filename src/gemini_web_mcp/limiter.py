@@ -70,6 +70,11 @@ class RateLimiter:
         self._last_call_ts: float | None = None
         self._state: dict[str, Any] = self._load_initial_state()
 
+    def update_settings(self, new_settings: Settings) -> None:
+        """热更新限流器运行时配置（即时生效最小间隔与每日软上限）。"""
+        with self._state_lock:
+            self._settings = new_settings
+
     def _default_state(self, today: str, last_error: dict[str, Any] | None = None) -> dict[str, Any]:
         return {
             "date": today,

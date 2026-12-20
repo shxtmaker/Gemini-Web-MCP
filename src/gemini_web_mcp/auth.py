@@ -30,52 +30,17 @@ from gemini_web_mcp.config import (
     Settings,
     sha256_prefix,
 )
+from gemini_web_mcp.cookie_io import (
+    ALLOWED_GOOGLE_COOKIE_NAMES,
+    GEMINI_HOST_ONLY_COOKIES,
+    _KEY_ALIASES,
+    compute_session_fingerprint,
+)
 
 # 屏蔽 browser_cookie3 在 Windows 上间接引入 wmi.py 时于 Python 3.12+ 产生的无关 SyntaxWarning
 warnings.filterwarnings("ignore", category=SyntaxWarning, module=r"^wmi$")
 
 logger = logging.getLogger(__name__)
-
-# host-only Cookie（须严格绑定至 gemini.google.com）
-GEMINI_HOST_ONLY_COOKIES: frozenset[str] = frozenset({"OSID", "__Secure-OSID"})
-
-# 允许加载与注入的 Google / Gemini 认证与会话 Cookie 白名单（与 scripts/import_cookies.py、verify_phase0.py 一致）
-ALLOWED_GOOGLE_COOKIE_NAMES: frozenset[str] = frozenset(
-    {
-        "__Secure-1PSID",
-        "__Secure-1PSIDTS",
-        "__Secure-1PSIDCC",
-        "__Secure-1PAPISID",
-        "__Secure-3PSID",
-        "__Secure-3PSIDTS",
-        "__Secure-3PSIDCC",
-        "__Secure-3PAPISID",
-        "__Secure-OSID",
-        "OSID",
-        "SID",
-        "HSID",
-        "SSID",
-        "APISID",
-        "SAPISID",
-        "SIDCC",
-        "NID",
-        "AEC",
-        "SOCS",
-    }
-)
-
-# 兼容扁平 JSON 字典中的常见别名键
-_KEY_ALIASES: dict[str, str] = {
-    "secure_1psid": "__Secure-1PSID",
-    "SECURE_1PSID": "__Secure-1PSID",
-    "secure_1psidts": "__Secure-1PSIDTS",
-    "SECURE_1PSIDTS": "__Secure-1PSIDTS",
-    "secure_osid": "__Secure-OSID",
-    "SECURE_OSID": "__Secure-OSID",
-    "osid": "OSID",
-    "secure_1psidcc": "__Secure-1PSIDCC",
-    "SECURE_1PSIDCC": "__Secure-1PSIDCC",
-}
 
 
 class CookieBundle(BaseModel):
@@ -87,6 +52,7 @@ class CookieBundle(BaseModel):
     secure_1psid: str
     secure_1psidts: str | None = None
     fingerprint: str = ""
+    session_fingerprint: str = ""
     has_osid: bool = False
 
     @model_validator(mode="after")
@@ -106,6 +72,18 @@ class CookieBundle(BaseModel):
 
         if not self.fingerprint and self.secure_1psid:
             self.fingerprint = sha256_prefix(self.secure_1psid, 8)
+
+        if not self.session_fingerprint and self.secure_1psid:
+            self.session_fingerprint = (
+                compute_session_fingerprint(
+                    {
+                        "__Secure-1PSID": self.secure_1psid,
+                        "OSID": self.gemini_cookies.get("OSID", ""),
+                        "__Secure-OSID": self.gemini_cookies.get("__Secure-OSID", ""),
+                    }
+                )
+                or ""
+            )
 
         self.has_osid = bool(
             self.gemini_cookies.get("OSID") or self.gemini_cookies.get("__Secure-OSID")
@@ -141,6 +119,7 @@ class CookieBundle(BaseModel):
         return {
             "source": self.source,
             "fingerprint": self.fingerprint,
+            "session_fingerprint": self.session_fingerprint or None,
             "has_1psid": bool(self.secure_1psid),
             "has_1psidts": bool(self.secure_1psidts),
             "has_osid": self.has_osid,
@@ -158,6 +137,7 @@ class CookieBundle(BaseModel):
         """安全字符串表示，确保打印或日志格式化绝不泄露 Cookie 明文。"""
         return (
             f"CookieBundle(source={self.source!r}, fingerprint={self.fingerprint!r}, "
+            f"session_fingerprint={self.session_fingerprint!r}, "
             f"has_1psidts={bool(self.secure_1psidts)}, has_osid={self.has_osid}, "
             f"google_count={len(self.google_cookies)}, gemini_count={len(self.gemini_cookies)})"
         )

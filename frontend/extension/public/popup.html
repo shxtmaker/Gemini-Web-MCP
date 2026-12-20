@@ -1,0 +1,151 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Gemini Web MCP 同步助手</title>
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <div class="popup-shell">
+    <header class="header">
+      <div class="brand">
+        <img class="brand-icon" src="icons/icon-48.png" alt="Gemini Web MCP 图标" width="24" height="24">
+        <div class="brand-text">
+          <h1>Gemini Web MCP</h1>
+          <span class="version-tag">v1.2.0 · 配套同步助手</span>
+        </div>
+      </div>
+      <div class="header-actions">
+        <button id="btn-refresh" class="icon-btn" type="button" title="刷新当前状态">刷新</button>
+        <button id="btn-open-options" class="icon-btn primary-ghost" type="button" title="打开扩展设置页">设置</button>
+      </div>
+    </header>
+
+    <section class="alert-banner alert-danger" role="alert">
+      <div class="alert-title">副账号物理隔离警示（必读）</div>
+      <p class="alert-body">
+        <strong>必须使用独立浏览器 Profile 或 Firefox 容器</strong>登录专用副账号。同一 Profile 下登录多个 Google 账号共享同一 Cookie 会话，下方确认框<strong>无法替代物理隔离</strong>，切勿在主账号环境启用。
+      </p>
+    </section>
+
+    <section id="pending-banner" class="alert-banner alert-warning hidden" role="status">
+      <div class="pending-row">
+        <div class="pending-text">
+          <div class="alert-title">检测到待补推的新会话指纹</div>
+          <p id="pending-detail" class="alert-body"></p>
+        </div>
+        <button id="btn-retry-pending" class="btn btn-warning btn-sm" type="button">一键补推</button>
+      </div>
+    </section>
+
+    <section id="feedback-banner" class="feedback-banner hidden" role="status" aria-live="polite"></section>
+
+    <section class="card">
+      <div class="card-header">
+        <h2>当前标签页与存储区</h2>
+        <span id="tab-badge" class="badge badge-neutral">检测中…</span>
+      </div>
+      <div class="kv-grid">
+        <div class="kv-item">
+          <span class="kv-label">当前存储区</span>
+          <code id="current-store-value" class="code-pill">-</code>
+        </div>
+        <div class="kv-item">
+          <span class="kv-label">已绑定存储区</span>
+          <code id="bound-store-value" class="code-pill">未绑定</code>
+        </div>
+      </div>
+      <div id="store-mismatch-warning" class="inline-warning hidden">
+        当前标签页的存储区与已绑定的副账号存储区不一致！请勿在主账号窗口同步；若确需更换副账号存储区，请重新勾选下方确认框（将重置自动同步并要求重新手动同步一次）。
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="card-header">
+        <h2>Cookie 完整度与会话指纹</h2>
+        <span id="cookie-count-badge" class="badge badge-neutral">0 项</span>
+      </div>
+      <div class="pill-row">
+        <span id="badge-1psid" class="status-pill pill-missing">__Secure-1PSID</span>
+        <span id="badge-osid" class="status-pill pill-missing">OSID / __Secure-OSID</span>
+        <span id="badge-1psidts" class="status-pill pill-warn">__Secure-1PSIDTS</span>
+      </div>
+      <div id="psidts-missing-hint" class="inline-warning hidden">
+        当前浏览器存储区暂未发现 <code>__Secure-1PSIDTS</code>（部分账号在 Firefox 中初始未下发或受增强型跟踪保护影响，若 MCP 在线校验已通过可正常使用；如鉴权失败可在 Gemini 页面发一条消息并刷新，或暂时关闭地址栏左侧保护盾后刷新再同步）。
+      </div>
+      <div class="fingerprint-box">
+        <div class="fp-row">
+          <span class="kv-label">当前会话指纹</span>
+          <code id="current-fp-value" class="fp-code">未检测到</code>
+        </div>
+        <div class="fp-row">
+          <span class="kv-label">上次同步指纹</span>
+          <div class="fp-right">
+            <code id="last-fp-value" class="fp-code muted">暂无</code>
+            <span id="fp-diff-badge" class="badge badge-neutral hidden"></span>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="card">
+      <label class="confirm-box" for="chk-confirm-store">
+        <input id="chk-confirm-store" type="checkbox">
+        <span>
+          我确认当前存储区（<strong id="confirm-store-name">-</strong>）仅登录了 Gemini 专用副账号，不含主账号凭据，并绑定该存储区。
+        </span>
+      </label>
+
+      <div class="action-stack">
+        <button id="btn-sync-now" class="btn btn-primary" type="button">
+          一键同步到本机 MCP
+        </button>
+        <div class="action-row">
+          <button id="btn-copy-json" class="btn btn-secondary" type="button">
+            复制标准 JSON
+          </button>
+          <button id="btn-export-json" class="btn btn-secondary" type="button">
+            导出 JSON 文件
+          </button>
+        </div>
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="toggle-row">
+        <div class="toggle-meta">
+          <div class="toggle-title">受控自动同步</div>
+          <p class="toggle-desc">
+            仅在会话指纹（1PSID / OSID）变化时防抖 30 秒推送，忽略 1PSIDTS / SIDCC 日常轮换。
+          </p>
+        </div>
+        <label class="switch" for="chk-auto-sync" aria-label="开启或关闭受控自动同步">
+          <input id="chk-auto-sync" type="checkbox">
+          <span class="slider"></span>
+        </label>
+      </div>
+      <p id="auto-sync-hint" class="muted-note"></p>
+    </section>
+
+    <section class="card">
+      <div class="card-header">
+        <h2>最近同步历史</h2>
+        <span id="history-count" class="muted-small">0 条</span>
+      </div>
+      <ul id="history-list" class="history-list"></ul>
+      <p id="history-empty" class="empty-note">暂无同步记录（仅记录脱敏指纹与状态，不存任何 Cookie 明文）。</p>
+    </section>
+
+    <footer class="footer">
+      <div class="footer-status">
+        <span id="pairing-status-pill" class="badge badge-neutral">未配对</span>
+        <span id="perm-status-pill" class="badge badge-neutral">本机权限未知</span>
+      </div>
+      <button id="btn-footer-options" class="link-btn" type="button">配对与权限设置 →</button>
+    </footer>
+  </div>
+
+  <script src="popup.js"></script>
+</body>
+</html>

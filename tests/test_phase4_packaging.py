@@ -88,8 +88,8 @@ def test_plugin_json_and_logo_svg_compliance() -> None:
     assert set(data.keys()) == expected_keys
     assert data["name"] == "gemini-web"
     assert data["displayName"] == "Gemini Web MCP"
-    assert data["version"] == "1.0.0"
-    assert __version__ == "1.0.0"
+    assert data["version"] == "1.2.0"
+    assert __version__ == "1.2.0"
     assert data["homepage"] == "https://github.com/shxtmaker/Gemini-Web-MCP"
     assert data["repository"] == "https://github.com/shxtmaker/Gemini-Web-MCP"
     assert isinstance(data["description"], str) and len(data["description"].strip()) >= 15
@@ -194,6 +194,7 @@ def test_skill_md_frontmatter_and_rules() -> None:
         "summary",
         "report_path",
         "status",
+        "open_settings",
         # 7 类结构化错误码与导入提示
         "AUTH_EXPIRED",
         "RATE_LIMITED",
@@ -233,6 +234,13 @@ def test_readme_covers_three_environments_and_reference_tables() -> None:
         "GEMINI_WEB_DAILY_ASK_CHAT_LIMIT",
         "GEMINI_WEB_DAILY_DR_LIMIT",
         "GEMINI_WEB_SESSION_TTL_DAYS",
+        "GEMINI_WEB_BRIDGE_PORT",
+        "open_settings",
+        "extension/chromium",
+        "sign:firefox",
+        "node_modules",
+        "release",
+        "残余风险",
         "ask",
         "chat",
         "deep_research_start",
@@ -530,17 +538,51 @@ async def test_mcp_config_expanded_plugin_root_real_stdio_smoke(tmp_path: Path) 
             async with ClientSession(read_stream, write_stream) as session:
                 init_result = await session.initialize()
                 assert init_result.server_info.name == "gemini-web"
-                assert init_result.server_info.version == "1.0.0"
+                assert init_result.server_info.version == "1.2.0"
 
                 tools_result = await session.list_tools()
-                tool_names = {t.name for t in tools_result.tools}
-                assert tool_names == {
+                tools_by_name = {t.name: t for t in tools_result.tools}
+                expected_core_tools = {
                     "ask",
                     "chat",
                     "deep_research_start",
                     "deep_research_result",
                     "status",
                 }
+                expected_model_tools = expected_core_tools | {"open_settings"}
+                expected_app_only_tools = {
+                    "app_get_snapshot",
+                    "app_verify_cookies",
+                    "app_import_cookies_clipboard",
+                    "app_import_cookies_file",
+                    "app_import_cookies_text",
+                    "app_clear_cookies",
+                    "app_bridge_control",
+                    "app_copy_pairing_string",
+                    "app_get_pairing_info",
+                    "app_rotate_bridge_token",
+                    "app_save_settings",
+                }
+
+                model_visible_names: set[str] = set()
+                app_only_names: set[str] = set()
+                for name, tool in tools_by_name.items():
+                    meta = getattr(tool, "meta", None) or {}
+                    ui_meta = meta.get("ui") if isinstance(meta, dict) else None
+                    visibility = ui_meta.get("visibility") if isinstance(ui_meta, dict) else None
+                    if visibility == ["app"]:
+                        app_only_names.add(name)
+                    else:
+                        model_visible_names.add(name)
+
+                # model 可见工具集合 = 原 5 核心工具 + open_settings
+                assert model_visible_names == expected_model_tools
+                # app-only 工具严格声明 _meta.ui.visibility == ["app"]
+                assert app_only_names == expected_app_only_tools
+                # 原 5 个核心工具保持 100% 纯 JSON 契约，不附带 UI meta
+                for core_name in expected_core_tools:
+                    core_meta = getattr(tools_by_name[core_name], "meta", None) or {}
+                    assert "ui" not in core_meta, f"核心工具 {core_name} 不应附带 UI meta"
 
                 # 1. status 正常返回 AUTH_EXPIRED 与 janitor 状态
                 status_payload = _extract_tool_json(await session.call_tool("status", {}))

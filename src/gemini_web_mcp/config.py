@@ -457,8 +457,158 @@ _CONFIG_ALLOWED_KEYS = frozenset(
         "init_timeout_seconds",
         "session_ttl_days",
         "proxy",
+        "bridge_port",
     }
 )
+
+# 全部 10 个支持环境变量覆盖的配置项映射（field_name -> ENV_VAR）
+_ENV_OVERRIDE_MAP: tuple[tuple[str, str], ...] = (
+    ("home_dir", "GEMINI_WEB_HOME"),
+    ("browser_profile", "GEMINI_WEB_PROFILE"),
+    ("proxy", "GEMINI_WEB_PROXY"),
+    ("min_interval_seconds", "GEMINI_WEB_MIN_INTERVAL"),
+    ("daily_ask_chat_limit", "GEMINI_WEB_DAILY_ASK_CHAT_LIMIT"),
+    ("daily_deep_research_limit", "GEMINI_WEB_DAILY_DR_LIMIT"),
+    ("request_timeout_seconds", "GEMINI_WEB_TIMEOUT"),
+    ("init_timeout_seconds", "GEMINI_WEB_INIT_TIMEOUT"),
+    ("session_ttl_days", "GEMINI_WEB_SESSION_TTL_DAYS"),
+    ("bridge_port", "GEMINI_WEB_BRIDGE_PORT"),
+)
+
+# 面板可编辑的 9 个参数元数据（刻意排除 home_dir）
+SETTINGS_METADATA: tuple[dict[str, Any], ...] = (
+    {
+        "key": "min_interval_seconds",
+        "label": "最小调用间隔（秒）",
+        "type": "float",
+        "effect_tier": "immediate",
+        "effect_label": "即时生效",
+        "env_var": "GEMINI_WEB_MIN_INTERVAL",
+        "min": 0.0,
+        "max": 3600.0,
+        "description": "两次上游请求之间的最小冷却间隔（秒），用于降低副账号触发风控的概率。",
+    },
+    {
+        "key": "daily_ask_chat_limit",
+        "label": "每日问答/对话软上限",
+        "type": "integer",
+        "effect_tier": "immediate",
+        "effect_label": "即时生效",
+        "env_var": "GEMINI_WEB_DAILY_ASK_CHAT_LIMIT",
+        "min": 0,
+        "max": 10000,
+        "description": "按本地自然日统计的 ask 与 chat 合计调用软上限，超限后本地拒绝以保护副账号。",
+    },
+    {
+        "key": "daily_deep_research_limit",
+        "label": "每日 Deep Research 软上限",
+        "type": "integer",
+        "effect_tier": "immediate",
+        "effect_label": "即时生效",
+        "env_var": "GEMINI_WEB_DAILY_DR_LIMIT",
+        "min": 0,
+        "max": 1000,
+        "description": "按本地自然日统计的 Deep Research 发起次数软上限（轮询结果不消耗该配额）。",
+    },
+    {
+        "key": "request_timeout_seconds",
+        "label": "单次请求超时（秒）",
+        "type": "float",
+        "effect_tier": "immediate",
+        "effect_label": "即时生效",
+        "env_var": "GEMINI_WEB_TIMEOUT",
+        "min": 1.0,
+        "max": 3600.0,
+        "description": "单次上游问答、对话或轮询请求的超时时长（秒），必须大于 0。",
+    },
+    {
+        "key": "session_ttl_days",
+        "label": "会话保留天数（TTL）",
+        "type": "integer",
+        "effect_tier": "immediate",
+        "effect_label": "即时生效",
+        "env_var": "GEMINI_WEB_SESSION_TTL_DAYS",
+        "min": 1,
+        "max": 365,
+        "description": "网页端历史会话自动清理周期（天），超期后由后台 Janitor 清理远端会话（保留本地报告）。",
+    },
+    {
+        "key": "proxy",
+        "label": "网络代理地址",
+        "type": "string",
+        "effect_tier": "next_rebuild",
+        "effect_label": "下次重建客户端生效",
+        "env_var": "GEMINI_WEB_PROXY",
+        "min": None,
+        "max": None,
+        "description": "可选 HTTP/SOCKS 代理地址（如 http://127.0.0.1:7890），留空表示直连。",
+    },
+    {
+        "key": "browser_profile",
+        "label": "专用浏览器 Profile",
+        "type": "string",
+        "effect_tier": "next_rebuild",
+        "effect_label": "下次重建客户端生效",
+        "env_var": "GEMINI_WEB_PROFILE",
+        "min": None,
+        "max": None,
+        "description": "可选显式副账号浏览器 Profile（格式 <browser>:<profile>，如 firefox:secondary），留空仅读 cookies.json。",
+    },
+    {
+        "key": "init_timeout_seconds",
+        "label": "客户端初始化超时（秒）",
+        "type": "float",
+        "effect_tier": "next_rebuild",
+        "effect_label": "下次重建客户端生效",
+        "env_var": "GEMINI_WEB_INIT_TIMEOUT",
+        "min": 1.0,
+        "max": 600.0,
+        "description": "初始化 Gemini 客户端与鉴权检查的最长等待时间（秒），变更后在下次重建客户端时生效。",
+    },
+    {
+        "key": "bridge_port",
+        "label": "扩展同步桥接端口",
+        "type": "integer",
+        "effect_tier": "bridge_restart",
+        "effect_label": "通道关闭时即时生效，运行中需重启通道",
+        "env_var": "GEMINI_WEB_BRIDGE_PORT",
+        "min": 1024,
+        "max": 65535,
+        "description": "本地 127.0.0.1 浏览器扩展 Cookie 同步桥接端口（1024–65535，默认 18971）。",
+    },
+)
+
+_EDITABLE_CONFIG_KEYS: frozenset[str] = frozenset(item["key"] for item in SETTINGS_METADATA)
+_NUMERIC_EDITABLE_KEYS: frozenset[str] = frozenset(
+    item["key"] for item in SETTINGS_METADATA if item["type"] in ("integer", "float")
+)
+
+
+def _apply_env_overrides(merged: dict[str, Any], *, pin_home: bool = False) -> None:
+    """按统一优先级将环境变量覆盖写入候选配置字典。"""
+    env_home = os.environ.get("GEMINI_WEB_HOME", "").strip()
+    if not pin_home and "GEMINI_WEB_HOME" in os.environ and env_home:
+        merged["home_dir"] = Path(env_home).expanduser()
+
+    if "GEMINI_WEB_PROFILE" in os.environ:
+        merged["browser_profile"] = os.environ["GEMINI_WEB_PROFILE"].strip() or None
+
+    if "GEMINI_WEB_PROXY" in os.environ:
+        merged["proxy"] = os.environ["GEMINI_WEB_PROXY"].strip() or None
+
+    numeric_env_map: tuple[tuple[str, str], ...] = (
+        ("GEMINI_WEB_MIN_INTERVAL", "min_interval_seconds"),
+        ("GEMINI_WEB_DAILY_ASK_CHAT_LIMIT", "daily_ask_chat_limit"),
+        ("GEMINI_WEB_DAILY_DR_LIMIT", "daily_deep_research_limit"),
+        ("GEMINI_WEB_TIMEOUT", "request_timeout_seconds"),
+        ("GEMINI_WEB_INIT_TIMEOUT", "init_timeout_seconds"),
+        ("GEMINI_WEB_SESSION_TTL_DAYS", "session_ttl_days"),
+        ("GEMINI_WEB_BRIDGE_PORT", "bridge_port"),
+    )
+    for env_key, field_name in numeric_env_map:
+        raw_val = os.environ.get(env_key)
+        if raw_val is not None and raw_val.strip() != "":
+            merged[field_name] = raw_val.strip()
 
 
 class Settings(BaseModel):
@@ -475,6 +625,7 @@ class Settings(BaseModel):
     init_timeout_seconds: float = Field(default=60.0, gt=0.0)
     session_ttl_days: int = Field(default=7, ge=1)
     proxy: str | None = None
+    bridge_port: int = Field(default=18971, ge=1024, le=65535)
 
     @field_validator("home_dir", mode="before")
     @classmethod
@@ -519,13 +670,48 @@ class Settings(BaseModel):
     def config_file(self) -> Path:
         return self.home_dir / "config.json"
 
+    @property
+    def bridge_file(self) -> Path:
+        return self.home_dir / "bridge.json"
+
     @classmethod
-    def load(cls) -> "Settings":
+    def env_overrides(cls) -> dict[str, str]:
+        """返回当前被非空环境变量覆盖的 `{field_name: ENV_VAR}` 映射。"""
+        overrides: dict[str, str] = {}
+        for field_name, env_var in _ENV_OVERRIDE_MAP:
+            raw_val = os.environ.get(env_var)
+            if raw_val is not None and raw_val.strip() != "":
+                overrides[field_name] = env_var
+        return overrides
+
+    def to_public_dict(self) -> dict[str, Any]:
+        """返回 JSON 友好的公开配置字典（供配置面板与工具诊断展示）。"""
+        return {
+            "home_dir": str(self.home_dir),
+            "browser_profile": self.browser_profile,
+            "proxy": self.proxy,
+            "min_interval_seconds": self.min_interval_seconds,
+            "daily_ask_chat_limit": self.daily_ask_chat_limit,
+            "daily_deep_research_limit": self.daily_deep_research_limit,
+            "request_timeout_seconds": self.request_timeout_seconds,
+            "init_timeout_seconds": self.init_timeout_seconds,
+            "session_ttl_days": self.session_ttl_days,
+            "bridge_port": self.bridge_port,
+        }
+
+    @classmethod
+    def load(cls, *, home_dir: Path | None = None) -> "Settings":
         """加载配置：先读取 `home_dir/config.json`（若存在），再用环境变量覆盖。"""
+        pin_home = home_dir is not None
         env_home = os.environ.get("GEMINI_WEB_HOME", "").strip()
-        base_home = Path(env_home).expanduser() if env_home else (
-            Path.home() / ".config" / "gemini-web-mcp"
-        ).expanduser()
+        if pin_home:
+            base_home = Path(home_dir).expanduser()
+        else:
+            base_home = (
+                Path(env_home).expanduser()
+                if env_home
+                else (Path.home() / ".config" / "gemini-web-mcp").expanduser()
+            )
 
         merged: dict[str, Any] = {"home_dir": base_home}
 
@@ -538,8 +724,8 @@ class Settings(BaseModel):
                     for key, val in file_data.items():
                         if key in _CONFIG_ALLOWED_KEYS:
                             if key == "home_dir":
-                                # 仅在未设置 GEMINI_WEB_HOME 时尊重文件中的 home_dir
-                                if not env_home and val:
+                                # 仅在未显式固定 home_dir 且未设置 GEMINI_WEB_HOME 时尊重文件中的 home_dir
+                                if not pin_home and not env_home and val:
                                     merged["home_dir"] = Path(str(val)).expanduser()
                             else:
                                 merged[key] = val
@@ -550,27 +736,85 @@ class Settings(BaseModel):
                     _STATELESS_REDACTOR.redact(str(exc)),
                 )
 
-        # 环境变量覆盖（优先级高于 config.json）
-        if "GEMINI_WEB_HOME" in os.environ and env_home:
-            merged["home_dir"] = Path(env_home).expanduser()
-
-        if "GEMINI_WEB_PROFILE" in os.environ:
-            merged["browser_profile"] = os.environ["GEMINI_WEB_PROFILE"].strip() or None
-
-        if "GEMINI_WEB_PROXY" in os.environ:
-            merged["proxy"] = os.environ["GEMINI_WEB_PROXY"].strip() or None
-
-        numeric_env_map: tuple[tuple[str, str], ...] = (
-            ("GEMINI_WEB_MIN_INTERVAL", "min_interval_seconds"),
-            ("GEMINI_WEB_DAILY_ASK_CHAT_LIMIT", "daily_ask_chat_limit"),
-            ("GEMINI_WEB_DAILY_DR_LIMIT", "daily_deep_research_limit"),
-            ("GEMINI_WEB_TIMEOUT", "request_timeout_seconds"),
-            ("GEMINI_WEB_INIT_TIMEOUT", "init_timeout_seconds"),
-            ("GEMINI_WEB_SESSION_TTL_DAYS", "session_ttl_days"),
-        )
-        for env_key, field_name in numeric_env_map:
-            raw_val = os.environ.get(env_key)
-            if raw_val is not None and raw_val.strip() != "":
-                merged[field_name] = raw_val.strip()
-
+        _apply_env_overrides(merged, pin_home=pin_home)
         return cls(**merged)
+
+
+def save_config(
+    settings: Settings,
+    updates: dict[str, Any],
+) -> tuple[Settings, dict[str, Any]]:
+    """校验、合并并原子写入 `config.json`，返回 `(有效 Settings, 保存详情)`。
+
+    安全约束：
+    - 严禁通过此接口修改 `home_dir` 或写入未知键；
+    - 写入前执行完整 Pydantic 校验；
+    - 原子落盘并收紧文件权限（`secure=True`）；
+    - 重新应用当前环境变量覆盖，确保返回值准确反映生效配置。
+    """
+    if not isinstance(updates, dict):
+        raise ValueError("配置更新参数 `updates` 必须为 JSON 对象字典。")
+
+    if "home_dir" in updates:
+        raise ValueError("不允许编辑 `home_dir`（如需修改数据目录，请通过环境变量 GEMINI_WEB_HOME 指定）。")
+
+    unknown_keys = sorted(set(updates.keys()) - _EDITABLE_CONFIG_KEYS)
+    if unknown_keys:
+        raise ValueError(f"包含不支持的配置键：{', '.join(unknown_keys)}。")
+
+    for key, val in updates.items():
+        if key in _NUMERIC_EDITABLE_KEYS and isinstance(val, bool):
+            raise ValueError(f"配置项 `{key}` 必须为数字，不接受布尔值。")
+
+    # 读取已有 config.json（损坏或非字典时以空字典起步）
+    existing_file_data: dict[str, Any] = {}
+    if settings.config_file.is_file():
+        try:
+            raw_existing = read_json_file(settings.config_file, default={})
+            if isinstance(raw_existing, dict):
+                for key, val in raw_existing.items():
+                    if key in _CONFIG_ALLOWED_KEYS:
+                        existing_file_data[key] = val
+        except (OSError, json.JSONDecodeError):
+            existing_file_data = {}
+
+    # 构造候选配置并执行 Pydantic 严格校验
+    candidate: dict[str, Any] = settings.model_dump()
+    candidate["home_dir"] = settings.home_dir
+    for key, val in existing_file_data.items():
+        if key in _EDITABLE_CONFIG_KEYS:
+            candidate[key] = val
+    for key, val in updates.items():
+        candidate[key] = val
+
+    validated = Settings(**candidate)
+
+    # 将校验规范化后的更新键合并写回 config.json
+    new_file_data = dict(existing_file_data)
+    saved_keys = sorted(updates.keys())
+    for key in saved_keys:
+        new_file_data[key] = getattr(validated, key)
+
+    atomic_write_json(settings.config_file, new_file_data, secure=True)
+
+    # 合并落盘配置与当前环境变量覆盖，计算真正生效的 Settings（保留未落盘的内存配置值）
+    effective_merged: dict[str, Any] = settings.model_dump()
+    effective_merged["home_dir"] = settings.home_dir
+    for key, val in new_file_data.items():
+        if key in _EDITABLE_CONFIG_KEYS:
+            effective_merged[key] = val
+    _apply_env_overrides(effective_merged, pin_home=True)
+    effective_settings = Settings(**effective_merged)
+
+    env_overrides = Settings.env_overrides()
+    env_overridden = {k: env_overrides[k] for k in saved_keys if k in env_overrides}
+
+    info: dict[str, Any] = {
+        "config_file": str(settings.config_file),
+        "saved_keys": saved_keys,
+        "persisted_values": {k: getattr(validated, k) for k in saved_keys},
+        "effective_values": {k: getattr(effective_settings, k) for k in saved_keys},
+        "env_overrides": env_overrides,
+        "env_overridden": env_overridden,
+    }
+    return effective_settings, info

@@ -180,6 +180,11 @@ class DeepResearchManager:
         self._tasks_lock = asyncio.Lock()
         self._tasks_io_lock = threading.RLock()
 
+    def update_settings(self, new_settings: Settings) -> None:
+        """热更新 Deep Research 管理器配置（即时生效 session_ttl_days 等参数）。"""
+        with self._tasks_io_lock:
+            self.settings = new_settings
+
     # -----------------------------
     # tasks.json 持久化读写（带锁合并，防止并发覆盖丢失更新）
     # -----------------------------
@@ -258,26 +263,27 @@ class DeepResearchManager:
             raw_client = await self.service.ensure_ready()
             resolved_model, _extended_thinking, model_label = self.service.resolve_model_choice(model)
 
-            # 创建共享 ChatSession，确保计划生成与确认启动两轮模型严格一致（避免 ErrorCode 1050）
-            dr_chat = raw_client.start_chat(model=resolved_model)
+            with self.service.track_active_request():
+                # 创建共享 ChatSession，确保计划生成与确认启动两轮模型严格一致（避免 ErrorCode 1050）
+                dr_chat = raw_client.start_chat(model=resolved_model)
 
-            # 仅计划生成允许对瞬时网络抖动重试 1 次
-            plan = await self.service.call_upstream(
-                lambda: raw_client.create_deep_research_plan(
-                    cleaned_topic,
-                    chat=dr_chat,
-                    model=resolved_model,
-                ),
-                context="Deep Research 生成计划失败",
-                allow_network_retry=True,
-            )
+                # 仅计划生成允许对瞬时网络抖动重试 1 次
+                plan = await self.service.call_upstream(
+                    lambda: raw_client.create_deep_research_plan(
+                        cleaned_topic,
+                        chat=dr_chat,
+                        model=resolved_model,
+                    ),
+                    context="Deep Research 生成计划失败",
+                    allow_network_retry=True,
+                )
 
-            # 确认启动绝不盲目重试，避免服务端重复创建消耗额度的研究任务
-            await self.service.call_upstream(
-                lambda: raw_client.start_deep_research(plan, chat=dr_chat),
-                context="Deep Research 启动失败",
-                allow_network_retry=False,
-            )
+                # 确认启动绝不盲目重试，避免服务端重复创建消耗额度的研究任务
+                await self.service.call_upstream(
+                    lambda: raw_client.start_deep_research(plan, chat=dr_chat),
+                    context="Deep Research 启动失败",
+                    allow_network_retry=False,
+                )
 
             cid = str(getattr(plan, "cid", "") or getattr(dr_chat, "cid", "") or "").strip()
             if not cid:

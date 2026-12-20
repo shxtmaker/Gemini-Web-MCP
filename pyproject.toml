@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "gemini-web-mcp"
-version = "1.0.0"
+version = "1.2.0"
 description = "Antigravity plugin (MCP server) bridging gemini.google.com via a dedicated secondary account"
 requires-python = ">=3.11,<3.15"
 dependencies = [
@@ -24,6 +24,7 @@ dev = [
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/gemini_web_mcp"]
+artifacts = ["src/gemini_web_mcp/ui/app.html"]
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"

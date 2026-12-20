@@ -38,10 +38,37 @@ from gemini_web_mcp.config import (
     atomic_write_json,
     ensure_secure_dir,
     read_json_file,
+    save_config,
     secure_file,
+)
+from gemini_web_mcp.cookie_io import (
+    atomic_write_cookies,
+    clear_cookies_file,
+    compute_file_signature,
+    parse_cookies_input,
+    validate_and_summarize,
 )
 from gemini_web_mcp.guard import ContentGuard
 from gemini_web_mcp.limiter import CallCategory, RateLimiter
+
+# 分级生效参数分类
+_IMMEDIATE_SETTING_KEYS: frozenset[str] = frozenset(
+    {
+        "min_interval_seconds",
+        "daily_ask_chat_limit",
+        "daily_deep_research_limit",
+        "request_timeout_seconds",
+        "session_ttl_days",
+    }
+)
+_NEXT_REBUILD_SETTING_KEYS: frozenset[str] = frozenset(
+    {
+        "proxy",
+        "browser_profile",
+        "init_timeout_seconds",
+    }
+)
+_BRIDGE_RESTART_SETTING_KEYS: frozenset[str] = frozenset({"bridge_port"})
 
 # 已知 model_id 与语义档位映射（来自 gemini_webapi constants.py 与阶段 0 PRO 副账号实测）
 _TIER_MODEL_IDS: dict[str, frozenset[str]] = {
@@ -188,11 +215,48 @@ class GeminiWebService:
         self._guard_hook = guard_hook
 
         self._init_lock = asyncio.Lock()
+        self._cookie_write_lock = asyncio.Lock()
         self._sessions_lock = asyncio.Lock()
         self._sessions_io_lock = threading.RLock()
         self._client: Any | None = None
         self._cookie_bundle: CookieBundle | None = None
         self._initialized: bool = False
+        self._cookies_file_sig: tuple[int, int, str] | None = None
+        self._client_dirty: bool = False
+        self._cookie_cache_stale: bool = False
+        self._active_requests: int = 0
+        self._last_verified_at: str | None = None
+        self._last_online_error: dict[str, Any] | None = None
+
+    @contextmanager
+    def track_active_request(self) -> Iterator[None]:
+        """标记当前存在进行中的上游请求或 Deep Research 任务，防止热重载中途打断。"""
+        self._active_requests += 1
+        try:
+            yield
+        finally:
+            self._active_requests = max(0, self._active_requests - 1)
+
+    def _clear_all_cookie_caches(self) -> int:
+        """清理 `cache_dir` 下全部 `.cached_cookies_*.json`，防止旧缓存覆盖新 Cookie。"""
+        removed = 0
+        cache_dir = self.settings.cache_dir
+        if not cache_dir.is_dir():
+            return removed
+        for cf in cache_dir.glob(".cached_cookies_*.json"):
+            try:
+                if cf.is_file():
+                    cf.unlink()
+                    removed += 1
+            except OSError:
+                pass
+        return removed
+
+    def _has_external_cookies_change(self) -> bool:
+        """检查磁盘上的 `cookies.json` 文件签名是否已偏离当前已加载客户端的签名。"""
+        if not self._is_client_alive():
+            return False
+        return compute_file_signature(self.settings.cookies_file) != self._cookies_file_sig
 
     def _secure_cache_files(self) -> None:
         """对 GEMINI_COOKIE_PATH 缓存目录内落盘文件收紧权限（绝不记录含 1PSID 的文件名）。"""
@@ -404,45 +468,46 @@ class GeminiWebService:
         context: str,
         allow_network_retry: bool = True,
     ) -> Any:
-        """执行上游请求：全程开启重连防线与单次超时兜底；按需对瞬时网络抖动重试 1 次。"""
+        """执行上游请求：全程开启重连防线、活跃请求计数与单次超时兜底；按需对瞬时网络抖动重试 1 次。"""
         max_attempts = 2 if allow_network_retry else 1
         last_exc: Exception | None = None
-        for attempt in range(max_attempts):
-            try:
-                with self._guard_upstream_init() as signin_redirect:
-                    res = await asyncio.wait_for(
-                        fn(),
-                        timeout=self.settings.request_timeout_seconds,
-                    )
-                if signin_redirect["redirected"]:
-                    err = GeminiWebMCPError(
-                        ErrorCode.AUTH_EXPIRED,
-                        f"{context}：上游重连期间被跳转至登录页，副账号 Cookie 已失效，请重新导入。",
-                    )
-                    self.limiter.record_error(err.error_code.value, err.message)
-                    await self._invalidate_client(clear_cache=True)
-                    raise err
-                if self._client is not None:
-                    self._register_client_secrets(self._client)
-                return res
-            except Exception as exc:
-                last_exc = exc
-                if allow_network_retry and attempt == 0 and _is_transient_network_error(exc):
-                    if self._retry_delay_seconds > 0:
-                        await asyncio.sleep(self._retry_delay_seconds)
-                    continue
-                mapped = self._map_and_record_error(exc, context=context)
-                if mapped.error_code == ErrorCode.AUTH_EXPIRED:
-                    await self._invalidate_client(clear_cache=True)
-                elif self._client is not None and not bool(getattr(self._client, "_running", True)):
-                    # 底层客户端已被上游异常内部自关闭（如 429/1037/非200），清理引用以便下次受保护重建
-                    await self._invalidate_client(clear_cache=False)
-                raise mapped from exc
-        assert last_exc is not None
-        mapped = self._map_and_record_error(last_exc, context=context)
-        if mapped.error_code == ErrorCode.AUTH_EXPIRED:
-            await self._invalidate_client(clear_cache=True)
-        raise mapped
+        with self.track_active_request():
+            for attempt in range(max_attempts):
+                try:
+                    with self._guard_upstream_init() as signin_redirect:
+                        res = await asyncio.wait_for(
+                            fn(),
+                            timeout=self.settings.request_timeout_seconds,
+                        )
+                    if signin_redirect["redirected"]:
+                        err = GeminiWebMCPError(
+                            ErrorCode.AUTH_EXPIRED,
+                            f"{context}：上游重连期间被跳转至登录页，副账号 Cookie 已失效，请重新导入。",
+                        )
+                        self.limiter.record_error(err.error_code.value, err.message)
+                        await self._invalidate_client(clear_cache=True)
+                        raise err
+                    if self._client is not None:
+                        self._register_client_secrets(self._client)
+                    return res
+                except Exception as exc:
+                    last_exc = exc
+                    if allow_network_retry and attempt == 0 and _is_transient_network_error(exc):
+                        if self._retry_delay_seconds > 0:
+                            await asyncio.sleep(self._retry_delay_seconds)
+                        continue
+                    mapped = self._map_and_record_error(exc, context=context)
+                    if mapped.error_code == ErrorCode.AUTH_EXPIRED:
+                        await self._invalidate_client(clear_cache=True)
+                    elif self._client is not None and not bool(getattr(self._client, "_running", True)):
+                        # 底层客户端已被上游异常内部自关闭（如 429/1037/非200），清理引用以便下次受保护重建
+                        await self._invalidate_client(clear_cache=False)
+                    raise mapped from exc
+            assert last_exc is not None
+            mapped = self._map_and_record_error(last_exc, context=context)
+            if mapped.error_code == ErrorCode.AUTH_EXPIRED:
+                await self._invalidate_client(clear_cache=True)
+            raise mapped
 
     def guard_upstream_init(self) -> Any:
         """公开重连防线上下文管理器（供 DeepResearchManager 复用）。"""
@@ -472,10 +537,16 @@ class GeminiWebService:
 
             cache_dir = ensure_secure_dir(self.settings.cache_dir)
             os.environ["GEMINI_COOKIE_PATH"] = str(cache_dir)
+            cookies_sig_before = compute_file_signature(self.settings.cookies_file)
 
             try:
                 bundle = load_cookies(self.settings, self.redactor)
             except GeminiWebMCPError as exc:
+                self._last_online_error = {
+                    "code": exc.error_code.value,
+                    "message": exc.message,
+                    "at": _now_iso(),
+                }
                 self.limiter.record_error(exc.error_code.value, exc.message)
                 raise
 
@@ -511,11 +582,22 @@ class GeminiWebService:
                             "可能是网络异常或触发上游初始化锁死锁（Issue #381）。"
                         ),
                     )
+                    self._last_online_error = {
+                        "code": err.error_code.value,
+                        "message": err.message,
+                        "at": _now_iso(),
+                    }
                     self.limiter.record_error(err.error_code.value, err.message)
                     raise err from exc
                 except Exception as exc:
                     await self._safe_close_client(client)
-                    raise self._map_and_record_error(exc, context="客户端初始化失败") from exc
+                    mapped = self._map_and_record_error(exc, context="客户端初始化失败")
+                    self._last_online_error = {
+                        "code": mapped.error_code.value,
+                        "message": mapped.message,
+                        "at": _now_iso(),
+                    }
+                    raise mapped from exc
 
                 self._register_client_secrets(client)
                 self._secure_cache_files()
@@ -548,17 +630,48 @@ class GeminiWebService:
                         ErrorCode.AUTH_EXPIRED,
                         f"副账号 Cookie 未通过认证（status={status_label}, source={cookie_source or 'unknown'}）。{hint}",
                     )
+                    self._last_online_error = {
+                        "code": err.error_code.value,
+                        "message": err.message,
+                        "at": _now_iso(),
+                    }
                     self.limiter.record_error(err.error_code.value, err.message)
                     raise err
 
                 self._client = client
                 self._cookie_bundle = bundle
                 self._initialized = True
+                self._cookies_file_sig = cookies_sig_before
+                self._client_dirty = False
+                self._cookie_cache_stale = False
+                self._last_verified_at = _now_iso()
+                self._last_online_error = None
 
     async def ensure_ready(self) -> Any:
-        """确保客户端已初始化且处于运行态；若底层已被自动关闭则受保护重建。"""
-        if not self._is_client_alive():
+        """确保客户端已初始化且处于运行态；支持外部 cookies.json 签名变更与脏位空闲热重载。"""
+        alive = self._is_client_alive()
+        cookies_changed = self._has_external_cookies_change() if alive else False
+
+        if alive and (cookies_changed or self._client_dirty):
+            if self._active_requests > 0:
+                # 正在执行请求或 Deep Research：绝不打断，延迟到下次空闲时重建
+                self._client_dirty = True
+                if cookies_changed:
+                    self._cookie_cache_stale = True
+                assert self._client is not None
+                return self._client
+
+            if cookies_changed or self._cookie_cache_stale:
+                self._clear_all_cookie_caches()
+            await self.initialize(force=True)
+            assert self._client is not None
+            return self._client
+
+        if not alive:
+            if self._cookie_cache_stale:
+                self._clear_all_cookie_caches()
             await self.initialize(force=self._client is not None)
+
         assert self._client is not None
         return self._client
 
@@ -577,6 +690,7 @@ class GeminiWebService:
     async def _close_unlocked(self) -> None:
         client = self._client
         self._client = None
+        self._cookie_bundle = None
         self._initialized = False
         if client is not None:
             await self._safe_close_client(client)
@@ -585,6 +699,332 @@ class GeminiWebService:
         """优雅关闭底层客户端并确保缓存文件权限收紧。"""
         async with self._init_lock:
             await self._close_unlocked()
+
+    # -----------------------------
+    # Cookie 热写入、在线校验、清除与配置分级热生效（v1.2.0）
+    # -----------------------------
+
+    def get_cookies_file_status(self) -> dict[str, Any]:
+        """零网络读取本地 `cookies.json` 文件状态与完全脱敏摘要。"""
+        target = self.settings.cookies_file
+        if not target.is_file():
+            return {
+                "exists": False,
+                "path": str(target),
+                "valid": False,
+                "detected_format": None,
+                "summary": None,
+                "session_fingerprint": None,
+                "warnings": [],
+                "error": None,
+                "updated_at": None,
+                "size_bytes": 0,
+            }
+
+        try:
+            st = target.stat()
+            updated_at = datetime.fromtimestamp(st.st_mtime, tz=timezone.utc).astimezone().isoformat(
+                timespec="seconds"
+            )
+            size_bytes = int(st.st_size)
+            raw_text = target.read_text(encoding="utf-8-sig")
+        except OSError as exc:
+            return {
+                "exists": True,
+                "path": str(target),
+                "valid": False,
+                "detected_format": None,
+                "summary": None,
+                "session_fingerprint": None,
+                "warnings": [],
+                "error": self.redactor.redact(f"读取 Cookie 文件失败：{exc}"),
+                "updated_at": None,
+                "size_bytes": 0,
+            }
+
+        try:
+            detected_format, cookies = parse_cookies_input(raw_text)
+            for item in cookies:
+                self.redactor.register(item.get("value"))
+            summary, warnings_list = validate_and_summarize(cookies, allow_partial=True)
+            is_complete = bool(
+                summary.get("has_1psid")
+                and (summary.get("has_osid") or summary.get("has_secure_osid"))
+            )
+            return {
+                "exists": True,
+                "path": str(target),
+                "valid": is_complete,
+                "detected_format": detected_format,
+                "summary": summary,
+                "session_fingerprint": summary.get("session_fingerprint"),
+                "warnings": warnings_list,
+                "error": None,
+                "updated_at": updated_at,
+                "size_bytes": size_bytes,
+            }
+        except ValueError as exc:
+            return {
+                "exists": True,
+                "path": str(target),
+                "valid": False,
+                "detected_format": None,
+                "summary": None,
+                "session_fingerprint": None,
+                "warnings": [],
+                "error": self.redactor.redact(str(exc)),
+                "updated_at": updated_at,
+                "size_bytes": size_bytes,
+            }
+
+    def get_cached_online_status(self) -> dict[str, Any]:
+        """零网络返回当前已初始化客户端的脱敏诊断快照（供配置面板快速打开使用）。"""
+        if self._is_client_alive() and self._client is not None:
+            client = self._client
+            bundle = self._cookie_bundle
+            usage_info = getattr(client, "usage_info", None) or {}
+            quotas = getattr(client, "quotas", None) or {}
+            abuse_status = getattr(client, "abuse_status", None)
+            account_status = getattr(client, "account_status", None)
+            return {
+                "checked": True,
+                "cookie_valid": True,
+                "cookie_source": bundle.source if bundle else None,
+                "cookie_fingerprint": bundle.fingerprint if bundle else None,
+                "session_fingerprint": bundle.session_fingerprint if bundle else None,
+                "has_osid": bundle.has_osid if bundle else False,
+                "account_status": getattr(account_status, "name", str(account_status)),
+                "tier": usage_info.get("tier") if isinstance(usage_info, dict) else None,
+                "available_models": self.describe_available_models(),
+                "usage_info": usage_info,
+                "quotas": quotas,
+                "abuse_status": abuse_status,
+                "verified_at": self._last_verified_at,
+                "pending_reload": bool(self._client_dirty or self._has_external_cookies_change()),
+                "active_requests": self._active_requests,
+                "error_code": None,
+                "error": None,
+            }
+
+        return {
+            "checked": self._last_online_error is not None,
+            "cookie_valid": False,
+            "cookie_source": None,
+            "cookie_fingerprint": None,
+            "session_fingerprint": None,
+            "has_osid": False,
+            "account_status": None,
+            "tier": None,
+            "available_models": [],
+            "usage_info": {},
+            "quotas": {},
+            "abuse_status": None,
+            "verified_at": self._last_verified_at,
+            "pending_reload": bool(self._client_dirty),
+            "active_requests": self._active_requests,
+            "error_code": self._last_online_error.get("code") if self._last_online_error else None,
+            "error": self._last_online_error.get("message") if self._last_online_error else None,
+        }
+
+    async def save_and_verify_cookies(
+        self,
+        raw_text: str,
+        *,
+        allow_partial: bool = False,
+        source_label: str = "panel",
+    ) -> dict[str, Any]:
+        """解析、脱敏注册、严格校验、原子落盘 Cookie 并尝试立即在线校验。
+
+        设计保证：
+        - 解析失败或本地校验不通过时抛出 `ValueError`（消息已脱敏），绝不覆盖现有 `cookies.json`；
+        - 只要本地校验通过并原子落盘，`saved` 必为 `True`，即使在线校验失败也明确区分 `saved: True` 与 `online_verified: False`；
+        - 写入后立即登记新 `_cookies_file_sig`，避免后续 `ensure_ready()` 自触发二次重载；
+        - 若当前存在进行中的请求/Deep Research（`_active_requests > 0`），绝不打断，标记 `_client_dirty = True` 并返回 `verification_deferred: True`。
+        """
+        async with self._cookie_write_lock:
+            try:
+                detected_format, cookies = parse_cookies_input(raw_text)
+            except ValueError as exc:
+                raise ValueError(self.redactor.redact(str(exc))) from None
+
+            for item in cookies:
+                self.redactor.register(item.get("value"))
+
+            try:
+                summary, warnings_list = validate_and_summarize(cookies, allow_partial=allow_partial)
+            except ValueError as exc:
+                raise ValueError(self.redactor.redact(str(exc))) from None
+
+            atomic_write_cookies(self.settings.cookies_file, cookies)
+            new_sig = compute_file_signature(self.settings.cookies_file)
+            # 立即登记自身写入的新签名，防止后续 ensure_ready() 误判为外部变更
+            self._cookies_file_sig = new_sig
+
+            online_verified = False
+            verification_deferred = False
+            online_error: str | None = None
+
+            if self._active_requests > 0:
+                self._client_dirty = True
+                self._cookie_cache_stale = True
+                verification_deferred = True
+                warnings_list.append(
+                    "当前存在进行中的请求或 Deep Research 任务，新 Cookie 已保存，将在当前请求结束后自动重建生效。"
+                )
+            else:
+                self._clear_all_cookie_caches()
+                try:
+                    await self.initialize(force=True)
+                    online_verified = True
+                except GeminiWebMCPError as exc:
+                    online_verified = False
+                    online_error = self.redactor.redact(exc.message)
+                except Exception as exc:
+                    mapped = self._map_and_record_error(exc, context="在线校验失败")
+                    self._last_online_error = {
+                        "code": mapped.error_code.value,
+                        "message": mapped.message,
+                        "at": _now_iso(),
+                    }
+                    online_verified = False
+                    online_error = mapped.message
+
+            return {
+                "ok": True,
+                "saved": True,
+                "source": source_label,
+                "online_verified": online_verified,
+                "verification_deferred": verification_deferred,
+                "online_error": online_error,
+                "detected_format": detected_format,
+                "summary": summary,
+                "warnings": warnings_list,
+                "online_status": self.get_cached_online_status(),
+            }
+
+    async def verify_cookies_online(self, *, force: bool = True) -> dict[str, Any]:
+        """主动执行在线校验并返回完全脱敏的校验结果与诊断快照。"""
+        if self._active_requests > 0 and self._is_client_alive():
+            cached = self.get_cached_online_status()
+            return {
+                "ok": bool(cached.get("cookie_valid")),
+                "online_verified": bool(cached.get("cookie_valid")),
+                "verification_deferred": True,
+                "online_error": None,
+                "warning": "当前存在进行中的请求或 Deep Research 任务，已暂缓强制重建并返回当前会话快照。",
+                "online_status": cached,
+                "cookies_local": self.get_cookies_file_status(),
+            }
+
+        if self._cookie_cache_stale or self._has_external_cookies_change():
+            self._clear_all_cookie_caches()
+
+        try:
+            await self.initialize(force=force)
+            return {
+                "ok": True,
+                "online_verified": True,
+                "verification_deferred": False,
+                "online_error": None,
+                "online_status": self.get_cached_online_status(),
+                "cookies_local": self.get_cookies_file_status(),
+            }
+        except GeminiWebMCPError as exc:
+            return {
+                "ok": False,
+                "online_verified": False,
+                "verification_deferred": False,
+                "error_code": exc.error_code.value,
+                "error": exc.message,
+                "online_error": exc.message,
+                "online_status": self.get_cached_online_status(),
+                "cookies_local": self.get_cookies_file_status(),
+            }
+
+    async def clear_cookies(self) -> dict[str, Any]:
+        """安全删除 `cookies.json`、清理旧缓存文件、关闭客户端并重置签名状态。"""
+        async with self._cookie_write_lock:
+            file_removed = clear_cookies_file(self.settings.cookies_file)
+            cache_files_removed = self._clear_all_cookie_caches()
+            await self.close()
+            self._cookies_file_sig = None
+            self._client_dirty = False
+            self._cookie_cache_stale = False
+            self._last_verified_at = None
+            self._last_online_error = None
+            return {
+                "ok": True,
+                "cleared": True,
+                "file_removed": file_removed,
+                "cache_files_removed": cache_files_removed,
+                "cookies_local": self.get_cookies_file_status(),
+                "online_status": self.get_cached_online_status(),
+            }
+
+    def apply_settings(
+        self,
+        updates: dict[str, Any],
+        *,
+        bridge_running: bool = False,
+        limiter: Any | None = None,
+        janitor: Any | None = None,
+        tasks: Any | None = None,
+    ) -> dict[str, Any]:
+        """校验、落盘配置并按三级规则应用热更新。
+
+        分级规则：
+        - 即时生效：`min_interval_seconds`、`daily_ask_chat_limit`、`daily_deep_research_limit`、
+          `request_timeout_seconds`、`session_ttl_days`（同步至 `service`、`limiter`、`janitor`、`tasks`）；
+        - 下次重建客户端生效：`proxy`、`browser_profile`、`init_timeout_seconds`（若有效值变更则设 `_client_dirty = True`）；
+        - 桥接条件生效：`bridge_port`（通道关闭时即时生效，运行中需重启通道后生效）。
+        """
+        old_settings = self.settings
+        new_settings, save_info = save_config(old_settings, updates)
+        self.settings = new_settings
+
+        target_limiter = limiter if limiter is not None else self.limiter
+        if target_limiter is not None and hasattr(target_limiter, "update_settings"):
+            target_limiter.update_settings(new_settings)
+        if janitor is not None and hasattr(janitor, "update_settings"):
+            janitor.update_settings(new_settings)
+        if tasks is not None and hasattr(tasks, "update_settings"):
+            tasks.update_settings(new_settings)
+
+        saved_keys: list[str] = list(save_info["saved_keys"])
+        env_overridden: dict[str, str] = dict(save_info["env_overridden"])
+
+        immediate_applied: list[str] = []
+        rebuild_queued: list[str] = []
+        restart_required: list[str] = []
+
+        for key in saved_keys:
+            if key in env_overridden:
+                continue
+            if key in _IMMEDIATE_SETTING_KEYS:
+                immediate_applied.append(key)
+            elif key in _NEXT_REBUILD_SETTING_KEYS:
+                if getattr(new_settings, key) != getattr(old_settings, key):
+                    self._client_dirty = True
+                    rebuild_queued.append(key)
+                else:
+                    immediate_applied.append(key)
+            elif key in _BRIDGE_RESTART_SETTING_KEYS:
+                if bridge_running and getattr(new_settings, key) != getattr(old_settings, key):
+                    restart_required.append(key)
+                else:
+                    immediate_applied.append(key)
+
+        return {
+            "ok": True,
+            "config_file": save_info["config_file"],
+            "saved_keys": saved_keys,
+            "immediate_applied": immediate_applied,
+            "rebuild_queued": rebuild_queued,
+            "restart_required": restart_required,
+            "env_overridden": env_overridden,
+            "settings": new_settings.to_public_dict(),
+            "env_overrides": save_info["env_overrides"],
+        }
 
     # -----------------------------
     # 本地化模型映射（严禁自动降级）
@@ -864,22 +1304,23 @@ class GeminiWebService:
             client = await self.ensure_ready()
             resolved_model, extended_thinking, model_label = self.resolve_model_choice(model)
 
-            output = await self._call_with_network_retry(
-                lambda: client.generate_content(
-                    prompt,
-                    files=validated_files,
-                    model=resolved_model,
-                    temporary=True,
-                    extended_thinking=extended_thinking,
-                ),
-                context="ask 调用失败",
-            )
+            with self.track_active_request():
+                output = await self._call_with_network_retry(
+                    lambda: client.generate_content(
+                        prompt,
+                        files=validated_files,
+                        model=resolved_model,
+                        temporary=True,
+                        extended_thinking=extended_thinking,
+                    ),
+                    context="ask 调用失败",
+                )
 
-            # 若响应携带 cid，尽力删除网页端会话，双保险确保用完即删
-            metadata = getattr(output, "metadata", None) or []
-            cid = metadata[0] if isinstance(metadata, list) and metadata else ""
-            if isinstance(cid, str) and cid:
-                await self._safe_delete_chat(cid)
+                # 若响应携带 cid，尽力删除网页端会话，双保险确保用完即删
+                metadata = getattr(output, "metadata", None) or []
+                cid = metadata[0] if isinstance(metadata, list) and metadata else ""
+                if isinstance(cid, str) and cid:
+                    await self._safe_delete_chat(cid)
 
             result: dict[str, Any] = {
                 "ok": True,
@@ -930,38 +1371,39 @@ class GeminiWebService:
             async with self._sessions_lock:
                 existing = self._load_sessions_store().get(sid)
 
-            # reset=True 时删除旧网页会话并立刻移除旧持久化条目，防止新轮失败后残留悬空 cid
-            if reset and existing:
-                old_cid = existing.get("cid")
-                if isinstance(old_cid, str) and old_cid:
-                    await self._safe_delete_chat(old_cid)
-                await self.remove_session_record(sid)
-                existing = None
+            with self.track_active_request():
+                # reset=True 时删除旧网页会话并立刻移除旧持久化条目，防止新轮失败后残留悬空 cid
+                if reset and existing:
+                    old_cid = existing.get("cid")
+                    if isinstance(old_cid, str) and old_cid:
+                        await self._safe_delete_chat(old_cid)
+                    await self.remove_session_record(sid)
+                    existing = None
 
-            effective_model = model if model is not None else (existing.get("model") if existing else None)
-            resolved_model, extended_thinking, model_label = self.resolve_model_choice(effective_model)
+                effective_model = model if model is not None else (existing.get("model") if existing else None)
+                resolved_model, extended_thinking, model_label = self.resolve_model_choice(effective_model)
 
-            start_kwargs: dict[str, Any] = {"model": resolved_model}
-            if existing:
-                raw_meta = existing.get("metadata")
-                if isinstance(raw_meta, list) and raw_meta:
-                    start_kwargs["metadata"] = list(raw_meta)
-                else:
-                    if existing.get("cid"):
-                        start_kwargs["cid"] = existing["cid"]
-                    if existing.get("rid"):
-                        start_kwargs["rid"] = existing["rid"]
-                    if existing.get("rcid"):
-                        start_kwargs["rcid"] = existing["rcid"]
+                start_kwargs: dict[str, Any] = {"model": resolved_model}
+                if existing:
+                    raw_meta = existing.get("metadata")
+                    if isinstance(raw_meta, list) and raw_meta:
+                        start_kwargs["metadata"] = list(raw_meta)
+                    else:
+                        if existing.get("cid"):
+                            start_kwargs["cid"] = existing["cid"]
+                        if existing.get("rid"):
+                            start_kwargs["rid"] = existing["rid"]
+                        if existing.get("rcid"):
+                            start_kwargs["rcid"] = existing["rcid"]
 
-            chat_session = client.start_chat(**start_kwargs)
-            output = await self._call_with_network_retry(
-                lambda: chat_session.send_message(
-                    message,
-                    extended_thinking=extended_thinking,
-                ),
-                context="chat 调用失败",
-            )
+                chat_session = client.start_chat(**start_kwargs)
+                output = await self._call_with_network_retry(
+                    lambda: chat_session.send_message(
+                        message,
+                        extended_thinking=extended_thinking,
+                    ),
+                    context="chat 调用失败",
+                )
 
             now = _now_iso()
             meta_list = list(getattr(chat_session, "metadata", None) or [])
@@ -1009,25 +1451,24 @@ class GeminiWebService:
         pending_tasks_count = int(counts.get("pending_tasks_count", 0))
         completed_tasks_count = int(counts.get("completed_tasks_count", 0))
 
-        if not self._is_client_alive():
-            try:
-                await self.initialize(force=self._client is not None)
-            except GeminiWebMCPError as exc:
-                local_limits = self.limiter.get_status()
-                err_payload: dict[str, Any] = {
-                    "ok": False,
-                    "cookie_valid": False,
-                    "error_code": exc.error_code.value,
-                    "error": exc.message,
-                    "local_limits": local_limits,
-                    "last_error": local_limits.get("last_error"),
-                    "active_sessions_count": active_sessions_count,
-                    "pending_tasks_count": pending_tasks_count,
-                    "completed_tasks_count": completed_tasks_count,
-                }
-                if janitor_status is not None:
-                    err_payload["janitor"] = janitor_status
-                return err_payload
+        try:
+            await self.ensure_ready()
+        except GeminiWebMCPError as exc:
+            local_limits = self.limiter.get_status()
+            err_payload: dict[str, Any] = {
+                "ok": False,
+                "cookie_valid": False,
+                "error_code": exc.error_code.value,
+                "error": exc.message,
+                "local_limits": local_limits,
+                "last_error": local_limits.get("last_error"),
+                "active_sessions_count": active_sessions_count,
+                "pending_tasks_count": pending_tasks_count,
+                "completed_tasks_count": completed_tasks_count,
+            }
+            if janitor_status is not None:
+                err_payload["janitor"] = janitor_status
+            return err_payload
 
         client = self._client
         bundle = self._cookie_bundle
@@ -1041,6 +1482,7 @@ class GeminiWebService:
             "cookie_valid": True,
             "cookie_source": bundle.source if bundle else None,
             "cookie_fingerprint": bundle.fingerprint if bundle else None,
+            "session_fingerprint": bundle.session_fingerprint if bundle else None,
             "has_osid": bundle.has_osid if bundle else False,
             "account_status": getattr(account_status, "name", str(account_status)),
             "tier": usage_info.get("tier") if isinstance(usage_info, dict) else None,

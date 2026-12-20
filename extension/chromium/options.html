@@ -1,0 +1,176 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Gemini Web MCP 同步助手 — 设置</title>
+  <link rel="stylesheet" href="options.css">
+</head>
+<body>
+  <main class="page">
+    <header class="page-header">
+      <div class="brand">
+        <img class="brand-icon" src="icons/icon-48.png" alt="Gemini Web MCP 图标" width="36" height="36">
+        <div>
+          <h1>Gemini Web MCP 同步助手 · 设置</h1>
+          <p class="subtitle">配置本机 MCP 桥接配对、最小权限与副账号存储区绑定</p>
+        </div>
+      </div>
+      <div class="header-badges">
+        <span id="browser-badge" class="badge badge-neutral">MV3</span>
+        <span class="badge badge-neutral">v1.2.0</span>
+      </div>
+    </header>
+
+    <section id="feedback-banner" class="feedback-banner hidden" role="status" aria-live="polite"></section>
+
+    <section class="card">
+      <div class="card-header">
+        <div>
+          <h2>1. 本机 MCP 桥接配对</h2>
+          <p class="card-desc">在 Antigravity 打开 Gemini Web 配置面板 → 开启「扩展同步通道」→ 点击「复制配对串」，直接粘贴至下方即可自动回填。</p>
+        </div>
+        <span id="pairing-badge" class="badge badge-warn">未配对</span>
+      </div>
+
+      <div class="field-group">
+        <label class="field-label" for="input-pairing-json">快速粘贴配对串（JSON）</label>
+        <div class="paste-row">
+          <textarea
+            id="input-pairing-json"
+            class="textarea"
+            rows="3"
+            placeholder='{"v":1,"url":"http://127.0.0.1:18971","token":"..."}'
+            spellcheck="false"
+          ></textarea>
+        </div>
+        <div class="inline-actions">
+          <button id="btn-parse-pairing" class="btn btn-secondary btn-sm" type="button">解析配对串并回填</button>
+          <span id="parse-status" class="muted-small"></span>
+        </div>
+      </div>
+
+      <div class="divider"></div>
+
+      <div class="form-grid">
+        <div class="field-group">
+          <label class="field-label" for="input-bridge-url">本机桥接地址（仅允许 127.0.0.1 / localhost）</label>
+          <input
+            id="input-bridge-url"
+            class="input"
+            type="url"
+            placeholder="http://127.0.0.1:18971"
+            autocomplete="off"
+            spellcheck="false"
+          >
+        </div>
+
+        <div class="field-group">
+          <label class="field-label" for="input-bridge-token">鉴权 Bearer Token</label>
+          <div class="token-row">
+            <input
+              id="input-bridge-token"
+              class="input"
+              type="password"
+              placeholder="粘贴配对串自动回填或手动输入 64 位 Token"
+              autocomplete="off"
+              spellcheck="false"
+            >
+            <button id="btn-toggle-token" class="btn btn-secondary" type="button">显示</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="btn-bar">
+        <button id="btn-save-and-grant" class="btn btn-primary" type="button">
+          保存并申请本机权限
+        </button>
+        <button id="btn-test-health" class="btn btn-secondary" type="button">
+          测试连通
+        </button>
+        <button id="btn-clear-pairing" class="btn btn-danger-outline" type="button">
+          清除配对信息
+        </button>
+      </div>
+
+      <div id="health-result" class="health-box hidden" role="status"></div>
+    </section>
+
+    <section class="card">
+      <div class="card-header">
+        <div>
+          <h2>2. 本机环回访问权限（可选权限）</h2>
+          <p class="card-desc">
+            扩展遵循最小权限原则，仅在需要推送时动态申请 <code>http://127.0.0.1/*</code> 与 <code>http://localhost/*</code> 权限，可随时撤销。
+          </p>
+        </div>
+        <span id="perm-badge" class="badge badge-neutral">检查中…</span>
+      </div>
+
+      <div class="btn-bar">
+        <button id="btn-grant-perm" class="btn btn-secondary" type="button">申请本机权限</button>
+        <button id="btn-revoke-perm" class="btn btn-danger-outline" type="button">撤销本机权限</button>
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="card-header">
+        <div>
+          <h2>3. 已绑定的副账号 Cookie 存储区</h2>
+          <p class="card-desc">自动同步严格限定仅监听此已确认存储区；切换浏览器 Profile 或 Firefox 容器后需重新在 Popup 中确认。</p>
+        </div>
+        <span id="store-badge" class="badge badge-neutral">未绑定</span>
+      </div>
+
+      <dl class="info-list">
+        <div class="info-row">
+          <dt>已绑定 cookieStoreId</dt>
+          <dd><code id="info-store-id">-</code></dd>
+        </div>
+        <div class="info-row">
+          <dt>绑定时间</dt>
+          <dd id="info-confirmed-at">-</dd>
+        </div>
+        <div class="info-row">
+          <dt>已手动同步</dt>
+          <dd id="info-manual-synced">否</dd>
+        </div>
+        <div class="info-row">
+          <dt>受控自动同步</dt>
+          <dd id="info-auto-sync">未开启</dd>
+        </div>
+        <div class="info-row">
+          <dt>上次同步会话指纹</dt>
+          <dd><code id="info-last-fp">-</code></dd>
+        </div>
+      </dl>
+
+      <div class="btn-bar">
+        <button id="btn-reset-store" class="btn btn-danger-outline" type="button">
+          重置存储区绑定
+        </button>
+      </div>
+    </section>
+
+    <section class="card card-warning">
+      <h2>4. 副账号隔离与安全提示</h2>
+      <ul class="notice-list">
+        <li>
+          <strong>必须使用物理隔离的副账号环境</strong>：请为 Gemini 专用副账号创建独立浏览器 Profile（Chrome/Edge）或独立 Firefox 容器（推荐独立 Profile）；切勿在已登录主 Google 账号的 Profile 内使用，因为同一 Profile 的多账号共享同一套 Cookie 会话。
+        </li>
+        <li>
+          <strong>零 Content Script 与零 Cookie 持久化</strong>：本扩展不向任何网页注入脚本，且绝不在 <code>storage.local</code> 中保存任何 Cookie 明文；仅在内存按需读取 <code>https://gemini.google.com/app</code> 的 19 项白名单 Cookie。
+        </li>
+        <li>
+          <strong>仅会话指纹变化时自动推送</strong>：自动同步仅响应 <code>__Secure-1PSID</code>、<code>OSID</code>、<code>__Secure-OSID</code> 变化并经 30 秒防抖校验指纹，自动忽略 <code>__Secure-1PSIDTS</code> / <code>SIDCC</code> 日常轮换，避免与 MCP 端 <code>auto_refresh</code> 互相覆盖。
+        </li>
+        <li>
+          <strong>上游风控残余风险提示</strong>：浏览器与本机 MCP 共享同一副账号会话仍存在上游风控残余风险，建议完成同步后关闭副账号浏览器窗口或仅偶尔打开。
+        </li>
+      </ul>
+    </section>
+  </main>
+
+  <script src="options.js"></script>
+</body>
+</html>
