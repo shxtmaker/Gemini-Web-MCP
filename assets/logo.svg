@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" role="img" aria-label="Gemini Web MCP Logo">
+  <defs>
+    <linearGradient id="gw-bg" x1="16" y1="16" x2="112" y2="112" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#1D4ED8"/>
+      <stop offset="52%" stop-color="#4F46E5"/>
+      <stop offset="100%" stop-color="#06B6D4"/>
+    </linearGradient>
+    <linearGradient id="gw-spark" x1="36" y1="32" x2="92" y2="96" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="100%" stop-color="#CFFAFE"/>
+    </linearGradient>
+  </defs>
+  <!-- 约 10% 内边距（14px/128px），明暗主题均有清晰边界 -->
+  <rect x="14" y="14" width="100" height="100" rx="24" fill="url(#gw-bg)" stroke="#93C5FD" stroke-opacity="0.65" stroke-width="2.5"/>
+  <!-- 网页经纬环，象征网页端桥接 -->
+  <circle cx="64" cy="64" r="34" fill="none" stroke="#E0F2FE" stroke-opacity="0.45" stroke-width="2.5"/>
+  <ellipse cx="64" cy="64" rx="18" ry="34" fill="none" stroke="#E0F2FE" stroke-opacity="0.38" stroke-width="2"/>
+  <line x1="30" y1="64" x2="98" y2="64" stroke="#E0F2FE" stroke-opacity="0.38" stroke-width="2"/>
+  <!-- 高对比度四角星标 -->
+  <path d="M64 28 C67 49 79 61 100 64 C79 67 67 79 64 100 C61 79 49 67 28 64 C49 61 61 49 64 28 Z" fill="url(#gw-spark)"/>
+  <!-- 右上副星与安全节点 -->
+  <circle cx="91" cy="37" r="5" fill="#67E8F9"/>
+</svg>

@@ -1,115 +1,288 @@
-# Antigravity × 网页版 Gemini Chat 联动插件
+# Gemini Web MCP (`gemini-web`)
 
-面向 **Windows + Google Chrome + Antigravity 2.0 桌面端** 的零改盘双向 Chat 中枢。  
-日常问答、头脑风暴与方案讨论直接走同账号网页版 `gemini.google.com` 独立额度，讨论定稿后一键回流至 Antigravity Agent 执行。
+[![Version](https://img.shields.io/badge/version-v1.0.0-2563EB.svg)](#v100-版本说明)
+[![Python](https://img.shields.io/badge/python-3.11%20~%203.14-3776AB.svg)](#1-环境准备)
+[![MCP](https://img.shields.io/badge/MCP-stdio%20v2.4-06B6D4.svg)](#4-mcp-工具规格5-个工具)
+[![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20Linux%20Desktop%20%7C%20Linux%20Headless-4F46E5.svg)](#2-三环境副账号-cookie-配置10-分钟上手)
 
----
+**将专用副账号的网页端 Gemini（`gemini.google.com`）独立额度封装为 Antigravity 本地 stdio MCP 插件**，面向非敏感公开信息的联网调研、长文总结、第二意见与两段式异步 Deep Research，并内置发送前敏感信息拦截、本地防风控限流与 7 天过期会话自动清理。
 
-## 核心特性与合规边界
-
-- **100% 消耗网页版 Gemini 额度**：通过本机 Google Chrome `--app=https://gemini.google.com/app` 独立无地址栏伴生窗真实承载官方网页，复用 Chrome 登录态。
-- **零改盘、零封号风险**：
-  - 不修改 Antigravity `app.asar`；
-  - 不提取、不模拟任何 Google 登录 Cookie（如 `__Secure-1PSID`）；
-  - 不探测任何未公开本地服务；
-  - 全程仅基于 Antigravity 官方 MCP App (`com.google.antigravity/ui` `global` 入口)、官方 `ConversationService` 规范与标准 Chrome Manifest V3 扩展。
-- **多账号 Chrome Profile 选择**：支持读取本机 Chrome Profile 列表标签，快速切换与当前 Antigravity 登录账号一致的 Chrome Profile（亦可指定 `/u/1/app` 地址），避免多账号串号。
-- **一键唤起聚焦与左右分屏**：支持 `58/42`（默认）与 `50/50` 左右分屏，自动感知 200% DPI 缩放与 DWM 隐形边框，并支持一键无损还原分屏前窗口尺寸。
-- **双向安全流转**：
-  - **网页 → Agent**：支持「整段对话」「单条回复」「划词右键」三种粒度提取为带代码语言标注的干净 Markdown，确认后回流 Antigravity；
-  - **左侧栏 → 网页**：支持模板草稿一键预填至 Gemini 输入框（默认**仅预填、绝不自动点击发送**）。
+> [!WARNING]
+> **副账号隔离与使用风险声明**
+> - 本项目基于非官方网页端接口（`gemini-webapi`），**请务必仅使用专用副 Google 账号**，严禁导入日常主账号 Cookie，以彻底隔离账号风控或接口变更风险。
+> - **绝不扫描默认浏览器**：默认仅读取受限权限文件 `~/.config/gemini-web-mcp/cookies.json`，仅在显式配置 `GEMINI_WEB_PROFILE=<browser>:<profile>` 时读取指定专用 Profile。
+> - **严禁外发工作区源码与机密**：本插件面向公开/非敏感议题，内置 `ContentGuard` 会在任何网络请求与限流之前强制拦截密钥、私钥与敏感文件。
 
 ---
 
-## 一、快速安装（约 2 分钟）
+## 核心特性亮点
 
-### 1. 构建并安装 Antigravity 插件
-
-双击工作区目录下的 [install.bat](file:///h:/AI/antigravity/反重力优化/antigravity-gemini-chat/install.bat)，或在终端执行：
-
-```powershell
-cd "h:\AI\antigravity\反重力优化\antigravity-gemini-chat"
-npm install
-npm run build
-npm run install-plugin
-```
-
-安装脚本会将插件部署到 `%USERPROFILE%\.gemini\config\plugins\antigravity-gemini-chat\`，Antigravity 会自动发现并在左侧栏显示 **「Gemini Chat」**。
-
-### 2. 加载 Chrome Manifest V3 伴生扩展
-
-1. 在 Google Chrome 地址栏打开 `chrome://extensions`。
-2. 开启右上角 **「开发者模式」**。
-3. 点击左上角 **「加载已解压的扩展程序」**，选择本目录下的 **`extension\dist`** 文件夹。
-4. 建议将 **Antigravity Gemini Chat Bridge** 固定到 Chrome 工具栏。
-
-### 3. 一键配对
-
-1. 在 Antigravity 左侧栏打开 **「Gemini Chat」**，点击右上角 **「配对与设置」**。
-2. 点击 **「复制配对码」**（格式为 `agy-gc:v1:...`，仅指向本机 `127.0.0.1` + 256-bit 随机 Bearer Token）。
-3. 点击 Chrome 扩展图标，粘贴配对码并点击 **「保存并测试连接」**，看到绿色 **「已连接」** 即完成。
+- **账号与会话强隔离**：完整支持 `.google.com` 与 `gemini.google.com`（`OSID` / `__Secure-OSID`）分域 Cookie 隔离，屏蔽上游默认浏览器扫描并防护 `gemini-webapi` 初始化锁死锁（Issue #381）。
+- **两段式异步 Deep Research + 跨重启报告落盘**：`deep_research_start` 原子持久化网页会话 `cid` 至 `tasks.json`，即使 MCP 进程重启，`deep_research_result` 仍可零额外额度轮询取回完整 Markdown 报告并原子写入 `reports/<task_id>.md`，仅向主模型返回 `<=600` 字精简摘要。
+- **中文界面模型精准路由与绝不自动降级**：通过稳定 `model_id`、`model_number` 与多语言别名将 `flash` / `pro` / `thinking` / `auto` 精准映射至副账号动态模型列表；额度耗尽或不可用时明确返回结构化错误码，绝不静默降级。
+- **本地防风控限流器**：严格串行（并发 `1`）、默认最小冷却间隔 `8s`、按本地自然日滚动清零的每日软上限（`ask/chat` 150 次/日、`deep_research` 5 次/日）；只读 `status` 与 Deep Research 轮询不消耗每日配额。
+- **发送前安全网关（`ContentGuard`）**：拦截 16 类敏感文件名（含符号链接原路径与 `resolve()` 真实目标双校验）、8 类文本密钥/高熵串及二进制内嵌私钥头，命中即返 `BLOCKED_BY_GUARD`，零明文回显、零配额消耗。
+- **7 天后台自动清理与权限加固（`SessionJanitor`）**：启动即非阻塞运行一次，随后每 24 小时清理超期网页端 `chat` 与 `deep_research` 会话（保留本地完整报告），并同步收紧数据目录与文件权限（POSIX `0700`/`0600`；Windows `icacls`）。
 
 ---
 
-## 二、日常使用指南
+## 系统架构
 
-### 1. 选择与 Antigravity 同账号的 Chrome Profile（重要）
+```mermaid
+flowchart LR
+    AGY["Antigravity 主模型 + Skill"] <-->|"MCP stdio (JSON-RPC)"| SRV["server.py (MCPServer)"]
 
-如果您的 Chrome 登录了多个 Google 账号（多个 Profile）：
+    subgraph Local["本地受控运行边界 (gemini-web-mcp)"]
+        direction TB
+        SRV --> GRD["guard.py (ContentGuard 敏感拦截)"]
+        GRD --> LIM["limiter.py (并发=1 / 8s冷却 / 每日软上限)"]
+        LIM --> CLI["client.py (单实例 / 本地化模型路由 / sessions.json)"]
+        LIM --> TSK["tasks.py (两段式 Deep Research / tasks.json)"]
+        AUTH["auth.py (cookies.json 分域隔离)"] --> CLI
+        JAN["janitor.py (7天过期清理 + 权限加固)"] -.->|"acquire_serial 零扣次"| CLI
+        JAN -.-> TSK
+        TSK --> RPT["~/.config/gemini-web-mcp/reports/*.md"]
+    end
 
-1. 在 Antigravity 左侧栏 **「Gemini Chat」** 顶部下拉框选择与当前 Antigravity 账号一致的 Chrome Profile。
-2. 点击 **「按此账号新开」** 或 **「打开 / 聚焦 Gemini」** 即可拉起对应账号的独立伴生窗。
-3. 若同一 Chrome Profile 下登录了多个 Google 账号，可在「配对与设置 → Gemini 启动地址」填写 `https://gemini.google.com/u/1/app`（数字为 Google 账号序号）。
-
-### 2. 一键分屏与布局还原
-
-- 点击 **「左右分屏」**：自动在 Antigravity 当前所在显示器工作区按左 Antigravity / 右 Gemini 贴靠；若 Gemini 窗尚未打开会自动拉起后再分屏。
-- 点击比例按钮 **`58/42`** 可切换为 **`50/50`**。
-- 点击 **「还原布局」**：无损恢复分屏前双方窗口的位置、尺寸及最大化状态。
-
-### 3. 网页 Gemini → Antigravity Agent 回流
-
-在 `gemini.google.com` 页面中：
-
-- **整段对话**：点击页面右上角悬浮胶囊 **「整段转 Agent」**；
-- **单条回复**：点击任意一条 Gemini 回复底部的 **「此条转 Agent」**；
-- **划词摘录**：选中任意文本 → 右键 **「发送到 Antigravity Agent」**。
-
-在弹出的 Shadow DOM 确认抽屉中可编辑标题、裁剪 Markdown、选择目标项目与模型，点击 **「确认转交 Agent」** 后：
-
-- **合规队列模式**（Antigravity 当前版本 MCP Server 子进程不继承 LS 凭据时自动启用）：任务自动存入 Antigravity 左侧栏转交记录并同步到系统剪贴板。您只需在任意 Antigravity 对话中输入 **`/gemini-handoff`** 即可拉取执行，或直接 `Ctrl+V` 粘贴。
-- **会话直发模式**（宿主向 MCP Server 透传 `ANTIGRAVITY_LS_ADDRESS` 与 `ANTIGRAVITY_CSRF_TOKEN` 时自动启用）：直接调用官方 `ConversationService/CreateConversation` 创建新会话。
-
-### 4. Antigravity 左侧栏 → Gemini 网页安全预填
-
-在左侧栏「快速发往网页版 Gemini」卡片中选择常用模板或输入草稿，点击 **「预填到 Gemini 输入框」**（或按 `Ctrl + Enter`）：
-
-- 插件会自动置顶 Gemini 伴生窗，并将文本安全写入输入框；
-- **不会自动点击发送**，避免误发敏感代码，请审阅后手动按回车发送。
-
----
-
-## 三、开发与测试
-
-```powershell
-npm run typecheck   # TypeScript 严格类型检查
-npm run build       # 构建 dist/server.cjs、dist/app.html 与 extension/dist
-npm test            # 运行 node:test 自动化单元测试
+    CLI <-->|"HTTPS (专用副账号 Cookie)"| WEB["gemini.google.com (网页端 Gemini)"]
 ```
 
 ---
 
-## 四、常见问题排查
+## 1. 环境准备
 
-| 现象 | 排查方式 |
-| :--- | :--- |
-| 左侧栏未出现「Gemini Chat」 | 打开 Antigravity Customizations 检查 `antigravity-gemini-chat` 是否已启用，或重跑 `install.bat`。 |
-| Chrome 扩展提示「未连接」 | 确认 Antigravity 已打开且插件运行中；若曾重置 Token，请重新复制配对码粘贴到扩展弹窗。 |
-| 打开的 Gemini 账号与 Antigravity 不同 | 在左侧栏顶部下拉框切换 Chrome Profile，然后点击「按此账号新开」。 |
-| 网页改版导致无法自动抓取整段对话 | 直接用鼠标选中目标文字 → 右键 **「发送到 Antigravity Agent」** 即可兜底发送。 |
+- [uv](https://docs.astral.sh/uv/)（用于通过 `uv.lock` 锁定依赖版本，推荐 `>= 0.5`）
+- Python `>= 3.11`（`< 3.15`，推荐 `3.12`，`uv sync --frozen` 可自动管理虚拟环境）
+
+在项目根目录初始化锁定依赖：
+
+```bash
+uv sync --frozen
+```
 
 ---
 
-## 五、卸载
+## 2. 三环境副账号 Cookie 配置（10 分钟上手）
 
-双击 [uninstall.bat](file:///h:/AI/antigravity/反重力优化/antigravity-gemini-chat/uninstall.bat) 或运行 `npm run uninstall-plugin`，即可卸载 Antigravity 插件（不会删除源码目录）；Chrome 扩展请在 `chrome://extensions` 中移除。
+### 重要前置说明：Chrome 127+ ABE 与 Chrome 146+ DBSC
+
+1. **Windows Chrome / Edge 127+（App-Bound Encryption, ABE）**：Windows 上新版 Chromium 浏览器对 Cookie 启用了系统服务级 `v20` 加密，第三方库（`browser-cookie3`）无法直接解密。因此 **Windows 统一使用 `scripts/import_cookies.py` 导入至受限文件 `cookies.json`**（配合运行期自动刷新）。
+2. **Chrome 146+（Device Bound Session Credentials, DBSC）与无痕会话**：
+   - 部分账号在常规 Chrome 中会签发与本机 TPM 绑定的 DBSC Cookie，复制到独立客户端后容易短时失效；
+   - 无痕/隐私窗口关闭后，服务端通常较快回收对应会话。
+3. **获得长效副账号会话的推荐做法（二选一）**：
+   - **首选（最稳，跨平台）**：新建一个**非无痕的专用 Firefox Profile**（运行 `firefox -P` 创建独立 Profile 如 `gemini-secondary`），仅用于登录专用副账号并打开 `https://gemini.google.com/app`（免 ABE / 免 DBSC，导出后直接关闭浏览器，切勿点“退出登录”）。
+   - **备选（Chrome 独立 Profile）**：用独立用户数据目录并关闭 Chromium DBSC 特性开关启动非无痕 Chrome：
+     ```powershell
+     # Windows PowerShell 示例（自动兼容 Program Files 与 Program Files (x86) 安装路径）
+     $ChromeExe = @(
+       "$env:ProgramFiles\Google\Chrome\Application\chrome.exe",
+       "${env:ProgramFiles(x86)}\Google\Chrome\Application\chrome.exe",
+       "$env:LOCALAPPDATA\Google\Chrome\Application\chrome.exe"
+     ) | Where-Object { Test-Path $_ } | Select-Object -First 1
+     if (-not $ChromeExe) { throw "未找到 chrome.exe，请手动指定安装路径。" }
+
+     & $ChromeExe `
+       --user-data-dir="$env:LOCALAPPDATA\gemini-web-secondary-profile" `
+       --enable-features=BoundSessionCredentialsKillSwitch `
+       --disable-features=EnableBoundSessionCredentials,DeviceBoundSessions,DeviceBoundSessionsForRestrictedSites,EnableChromeRefreshTokenBinding,EnableOAuthMultiloginCookiesBinding,EnableOAuthMultiloginCookiesBindingServerExperiment,EnableOAuthMultiloginStandardCookiesBinding,EnableOAuthMultiloginStandardCookiesBindingForSecondaryPartitions `
+       "https://gemini.google.com/app"
+     ```
+     ```bash
+     # Linux Bash 示例
+     google-chrome \
+       --user-data-dir="$HOME/.local/share/gemini-web-secondary-profile" \
+       --enable-features=BoundSessionCredentialsKillSwitch \
+       --disable-features=EnableBoundSessionCredentials,DeviceBoundSessions,DeviceBoundSessionsForRestrictedSites,EnableChromeRefreshTokenBinding,EnableOAuthMultiloginCookiesBinding,EnableOAuthMultiloginCookiesBindingServerExperiment,EnableOAuthMultiloginStandardCookiesBinding,EnableOAuthMultiloginStandardCookiesBindingForSecondaryPartitions \
+       "https://gemini.google.com/app"
+     ```
+
+> [!TIP]
+> Google 现已对 `gemini.google.com/app` 强制校验 host-only Cookie（`OSID` / `__Secure-OSID`）。**切勿**从 Chrome DevTools 折叠视图直接复制 `Request Headers`（会在 1024 字符处插入 `…` 中间截断）；请始终使用 **DevTools -> Network -> 右键 `app` 文档请求 -> `Copy` -> `Copy as cURL (bash)`**（Windows 亦支持 `Copy as cURL (cmd)` 或开启 `Raw` 开关复制完整请求头）。
+
+---
+
+### 环境 A：Windows 桌面端
+
+1. 在上述**非无痕专用 Firefox Profile**（或禁用 DBSC 的独立 Chrome Profile）登录副账号并打开 `https://gemini.google.com/app`。
+2. 按 `F12` 打开 DevTools → `Network` → 刷新页面 → 右键顶部 `app` 文档请求 → `Copy` → **`Copy as cURL (bash)`**（或 `Copy as cURL (cmd)`）。
+3. 在插件目录运行安全导入脚本（自动防截断校验、写入 `~/.config/gemini-web-mcp/cookies.json`、收紧 `icacls` 仅当前用户可读，并默认自动清空剪贴板）：
+
+```powershell
+uv run --frozen python scripts/import_cookies.py
+```
+
+4. 导入成功后**直接关闭**副账号浏览器窗口（**不要点击“退出登录 / Sign out”**）。
+
+---
+
+### 环境 B：Linux 桌面端
+
+- **方式 1（推荐，与 Windows 体验一致）**：在专用副账号浏览器复制 `Copy as cURL (bash)` 后运行：
+  ```bash
+  uv run --frozen python scripts/import_cookies.py
+  ```
+  （若未安装 `wl-paste` / `xclip` / `xsel`，可将 cURL 存为临时文件后执行 `--input-file <path>` 并立刻 `rm -f` 删除临时文件。）
+- **方式 2（可选，直读专用浏览器 Profile）**：在 `mcp_config.json` 或环境变量中**显式**指定专用 Profile（绝不扫描默认浏览器）：
+  ```bash
+  export GEMINI_WEB_PROFILE="firefox:gemini-secondary"
+  # 或 Linux 非 ABE 场景：export GEMINI_WEB_PROFILE="chrome:Profile 2" / "chromium:Secondary"
+  ```
+  若指定 Profile 读取失败，会自动记录脱敏告警并安全回退至 `cookies.json`。
+
+---
+
+### 环境 C：Linux 无头服务器（Headless）
+
+在**有桌面环境的本机**完成登录与导出，再通过 `scp` 安全导入无头机：
+
+1. **桌面机导出**（二选一，绝不修改已有父目录权限，仅对导出文件收紧 `0600` / `icacls`）：
+   ```bash
+   # 从本机已导入的 cookies.json 打包导出
+   uv run --frozen python scripts/export_cookies.py --output ./gemini-web-cookies-export.json
+
+   # 或直接从显式指定的非无痕专用 Firefox / Linux Chrome Profile 导出
+   uv run --frozen python scripts/export_cookies.py \
+     --profile firefox:gemini-secondary \
+     --output ./gemini-web-cookies-export.json
+   ```
+2. **传输至无头 Linux 机**：
+   ```bash
+   scp ./gemini-web-cookies-export.json <user>@<host>:/tmp/gemini-web-cookies-export.json
+   ```
+3. **无头 Linux 机导入**（自动校验并落盘 `0600` 权限至 `~/.config/gemini-web-mcp/cookies.json`）：
+   ```bash
+   chmod 600 /tmp/gemini-web-cookies-export.json
+   uv run --frozen python scripts/import_cookies.py --input-file /tmp/gemini-web-cookies-export.json
+   ```
+4. **立刻清理两端临时导出文件**：
+   ```bash
+   # 无头 Linux 机
+   rm -f /tmp/gemini-web-cookies-export.json
+   # 桌面机（Linux/macOS）
+   rm -f ./gemini-web-cookies-export.json
+   # 桌面机（Windows PowerShell）
+   Remove-Item -Force .\gemini-web-cookies-export.json
+   ```
+
+---
+
+## 3. 安装到 Antigravity
+
+> [!NOTE]
+> 请先完成上方依赖同步与副账号 Cookie 导入，再将本插件安装至 `~/.gemini/config/plugins/gemini-web/`（安装过程不会修改 `~/.gemini/config/config.json`）。
+
+### Windows（PowerShell）
+
+```powershell
+$Target = "$env:USERPROFILE\.gemini\config\plugins\gemini-web"
+New-Item -ItemType Directory -Force -Path $Target | Out-Null
+
+# 仅复制插件发布文件（跳过 .git / .venv / tests / 缓存与临时文件）
+robocopy "." "$Target" /E /XD .git .venv __pycache__ .pytest_cache tests /XF *.pyc verify_phase0.py gemini-web-cookies-export.json | Out-Null
+
+# 预热安装目录锁定虚拟环境
+uv sync --project "$Target" --frozen
+```
+
+### Linux / macOS（Bash）
+
+```bash
+TARGET="$HOME/.gemini/config/plugins/gemini-web"
+mkdir -p "$TARGET"
+
+rsync -av \
+  --exclude '.git' --exclude '.venv' --exclude '__pycache__' \
+  --exclude '.pytest_cache' --exclude 'tests' --exclude 'scripts/verify_phase0.py' \
+  --exclude 'gemini-web-cookies-export.json' \
+  ./ "$TARGET/"
+
+uv sync --project "$TARGET" --frozen
+```
+
+安装完成后重启或重载 Antigravity（在 **Additional Options (...) > MCP Servers / Plugins** 中可见 `gemini-web`），在对话中调用 `status` 工具即可验证副账号登录态与可用模型列表。
+
+---
+
+## 4. MCP 工具规格（5 个工具）
+
+| 工具名 | 参数 | 核心行为与返回结构 |
+| :--- | :--- | :--- |
+| `ask` | `prompt: str`, `model?: str`, `files?: list[str]` | 单轮无痕问答（底层启用 `temporary=True` 且用完即删网页会话）。`model` 支持 `"flash"` / `"pro"` / `"thinking"` / `"auto"` 或精确模型名/ID，绝不自动降级；`files` 仅允许用户明确点名的本地常规文件。返回 `{ok, text, model, thoughts?}`。 |
+| `chat` | `message: str`, `session_id?: str`, `model?: str`, `reset?: bool` | 多轮持久化对话，将完整 10 槽 `metadata` 原子持久化至 `sessions.json`，支持跨重启按 `session_id` 续接；`reset=true` 立即删除旧网页会话并移除旧记录后重开。返回 `{ok, session_id, text, model, thoughts?}`。 |
+| `deep_research_start` | `topic: str`, `model?: str` | 发起两段式异步深度调研（共享 `ChatSession` 生成计划 → 确认启动 → 持久化 `cid` 至 `tasks.json`），立即返回 `{ok, task_id, status: "running", plan_title, step_count, model}`。 |
+| `deep_research_result` | `task_id: str` | 查询 Deep Research 进度（走 `acquire_serial()` 串行冷却，**不扣减**每日配额）。完成后将完整 Markdown 报告原子写入 `reports/<task_id>.md`（UTF-8 无 BOM），返回 `{ok, task_id, status: "completed", summary, report_path, source_count}`；再次查询零网络直返缓存。 |
+| `status` | （无） | 只读查询副账号 Cookie 有效性、8 位 SHA-256 指纹、可用模型、上游额度、进行中/已完成任务数、今日本地限流用量、`janitor` 后台状态与 `last_error`（**零配额消耗、零 8s 冷却**）。 |
+
+---
+
+## 5. 可配环境变量与限流配置
+
+支持通过 `mcp_config.json` 的 `env`、系统环境变量或 `$GEMINI_WEB_HOME/config.json` 配置（环境变量优先级高于 `config.json`）：
+
+| 环境变量 | `config.json` 键名 | 默认值 | 说明 |
+| :--- | :--- | :--- | :--- |
+| `GEMINI_WEB_HOME` | `home_dir` | `~/.config/gemini-web-mcp` | 数据根目录（存放 `cookies.json`、`cache/`、`sessions.json`、`tasks.json`、`usage.json`、`reports/`） |
+| `GEMINI_WEB_PROFILE` | `browser_profile` | （空） | 可选显式专用副账号浏览器 Profile（如 `firefox:gemini-secondary`）；留空则仅用 `cookies.json` |
+| `GEMINI_WEB_PROXY` | `proxy` | （空） | 可选 HTTP/SOCKS 代理地址 |
+| `GEMINI_WEB_MIN_INTERVAL` | `min_interval_seconds` | `8.0` | 两次上游请求最小冷却间隔（秒），并发恒为 `1` |
+| `GEMINI_WEB_DAILY_ASK_CHAT_LIMIT` | `daily_ask_chat_limit` | `150` | `ask` + `chat` 每日本地软上限（按本地自然日滚动清零） |
+| `GEMINI_WEB_DAILY_DR_LIMIT` | `daily_deep_research_limit` | `5` | `deep_research_start` 每日本地软上限 |
+| `GEMINI_WEB_TIMEOUT` | `request_timeout_seconds` | `120.0` | 单次上游请求超时（秒） |
+| `GEMINI_WEB_INIT_TIMEOUT` | `init_timeout_seconds` | `60.0` | 初始化超时兜底（秒，防护上游锁死锁） |
+| `GEMINI_WEB_SESSION_TTL_DAYS` | `session_ttl_days` | `7` | 网页端过期会话自动清理周期（天） |
+| `GEMINI_WEB_LOG_LEVEL` | — | `WARNING` | 脱敏 `stderr` 日志级别（严禁向 `stdout` 写日志） |
+
+---
+
+## 6. 安全防护与 7 天自动清理机制
+
+- **`ContentGuard`（发送前敏感扫描）**：
+  - **附件路径白名单**：仅接受显式传入常规文件（`stat.S_ISREG`），拒绝目录/特殊设备/坏软链；同时对原始路径名与 `resolve()` 后真实目标拦截 16 类敏感文件名模式（`.env` / `.env.*` / `*.env` / `*.pem` / `*.key` / `*.p12` / `*.pfx` / `*.jks` / `*.keystore` / `id_*` / `credentials*` / `cookies.json` / `.cached_cookies_*` / `.npmrc` / `.pypirc` / `.netrc`）。文本附件扫全文，二进制附件仅扫 PEM 私钥头与高置信度明文前缀，不误杀正常 PNG/PDF。
+  - **8 类文本扫描**：私钥块、AWS Key/Secret、GCP API Key / Service Account JSON、GitHub Token、OpenAI/Anthropic/Slack/Stripe/HuggingFace Token、Google Cookie/`SNlM0e`、高熵环境变量密钥赋值与独立高熵串（排除 URL、文件路径、UUID、独立纯十六进制哈希与中英文正文）。
+  - 命中即在限流前直接返回 `BLOCKED_BY_GUARD`（零配额、零冷却等待、绝不回显密钥明文）。
+- **`SessionJanitor`（后台清理与权限加固）**：
+  - 服务启动后在后台非阻塞运行一次，随后每 24 小时周期执行：清理超过 `session_ttl_days`（默认 7 天）的网页端 `chat` 会话与 `deep_research` 会话（经 `acquire_serial()` 串行执行，**不消耗每日配额**，且**保留**本地 `reports/<task_id>.md` 完整报告）。
+  - 若当前无有效 Cookie（`AUTH_EXPIRED`），跳过远端删除并保留记录待下次登录补清，绝不影响服务启动。
+  - 每次运行在后台线程同步加固 `home_dir`、`cache_dir`、`reports_dir` 及已有数据文件权限（POSIX `0700`/`0600`；Windows `icacls` 仅授权当前用户）。
+
+---
+
+## 7. 7 类结构化错误码与排障指南
+
+所有工具失败均返回脱敏结构 `{ok: false, error_code, error, details?}`，主模型在遇到任意错误码时会直接接手完成用户任务：
+
+| `error_code` | 常见原因 | 建议处理方式 |
+| :--- | :--- | :--- |
+| `AUTH_EXPIRED` | `cookies.json` 缺失、包含 `…` 截断、缺少 `OSID` 或副账号 Cookie 已过期 | 在非无痕专用副账号浏览器重新打开 `gemini.google.com/app`，运行 `uv run --frozen python scripts/import_cookies.py` 重新导入（切勿把明文贴进聊天框）。 |
+| `RATE_LIMITED` | 上游触发 HTTP 429 / 临时风控 | 暂停调用几分钟，必要时调大 `GEMINI_WEB_MIN_INTERVAL`。 |
+| `QUOTA_EXHAUSTED` | 所选模型（如 `pro` / `thinking`）达上游额度上限 | 插件严禁自动降级；由主模型接手或显式改选其它可用模型。 |
+| `LOCAL_LIMIT` | 触达今日本地软上限（默认 `ask/chat` 150 次、`deep_research` 5 次） | 保护副账号不再外呼；明日自然日自动清零，或按需调高对应环境变量。 |
+| `BLOCKED_BY_GUARD` | 请求文本或附件命中敏感密钥/禁止文件名规则 | 移除敏感凭据或更换非敏感文件，或改由主模型在本地安全处理。 |
+| `UPSTREAM_CHANGED` | 网页端接口变更、参数为空或模型名称无效 | 运行 `status` 检查 `available_models`；若为上游协议变更，更新锁定依赖版本。 |
+| `TIMEOUT` | 上游网络超时、代理异常或连接中断 | 检查网络与 `GEMINI_WEB_PROXY`，或适当增大 `GEMINI_WEB_TIMEOUT`。 |
+
+---
+
+## 8. 开发自检与测试
+
+```powershell
+# Windows PowerShell
+$env:PYTHONUTF8 = "1"
+uv lock --check
+uv run --frozen pytest -v
+uv run --frozen python scripts/verify_phase0.py --inspect
+```
+
+```bash
+# Linux / macOS
+PYTHONUTF8=1 uv lock --check
+PYTHONUTF8=1 uv run --frozen pytest -v
+PYTHONUTF8=1 uv run --frozen python scripts/verify_phase0.py --inspect
+```
+
+---
+
+## `v1.0.0` 版本说明
+
+`v1.0.0` 为首个跨平台正式发布版本（从早期 Windows 桌面 Chrome 扩展原型全面重构为标准 Python stdio MCP 插件），提供完整的 5 个 MCP 工具、两段式异步 Deep Research、发送前敏感扫描（`ContentGuard`）、7 天后台自动清理（`SessionJanitor`）、三环境 Cookie 导入/迁移脚本与 120 项自动化回归测试。完整变更记录请参阅 [CHANGELOG.md](./CHANGELOG.md)。

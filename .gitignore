@@ -1,10 +1,31 @@
-node_modules/
-data/
-coverage/
-*.log
-*.tmp
-.DS_Store
-Thumbs.db
+# 敏感凭据、Cookie 与运行时状态文件（严禁提交）
 .env
 .env.*
-release/_stage/
+*cookie*.json
+cookies.json
+.cached_cookies_*
+*.pem
+*.key
+*.p12
+*.pfx
+*.jks
+*.keystore
+credentials*
+sessions.json
+tasks.json
+usage.json
+
+# Python 与 uv 产物
+.venv/
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+dist/
+build/
+.pytest_cache/
+.ruff_cache/
+
+# 本地研究报告与临时输出
+reports/
+*.local.json

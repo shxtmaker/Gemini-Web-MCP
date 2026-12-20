@@ -1,0 +1,31 @@
+[build-system]
+requires = ["hatchling>=1.25.0"]
+build-backend = "hatchling.build"
+
+[project]
+name = "gemini-web-mcp"
+version = "1.0.0"
+description = "Antigravity plugin (MCP server) bridging gemini.google.com via a dedicated secondary account"
+requires-python = ">=3.11,<3.15"
+dependencies = [
+    "gemini-webapi[browser]==2.1.1",
+    "browser-cookie3==0.20.1",
+    "mcp==2.4.0",
+]
+
+[project.scripts]
+gemini-web-mcp = "gemini_web_mcp.server:main"
+
+[dependency-groups]
+dev = [
+    "pytest==9.2.0",
+    "pytest-asyncio==1.5.0",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/gemini_web_mcp"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+testpaths = ["tests"]

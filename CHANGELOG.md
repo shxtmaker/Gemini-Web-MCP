@@ -1,42 +1,37 @@
 # 更新日志 (Changelog)
 
-## V0.1.1 (2026-12-08)
+本文件记录 `gemini-web`（Gemini Web MCP）Antigravity 插件的正式版本变更。版本号遵循 [Semantic Versioning](https://semver.org/) 规范。
 
-修复 Antigravity 左侧栏 MCP App 界面所有按钮无响应的核心构建缺陷，并加固窗口编排、编码与扩展交互可靠性。
+## v1.0.0 (2026-12-20)
 
-### 问题修复
-- **修复构建产物 `dist/app.html` 内联脚本语法损坏（导致全部按钮失效）**：`scripts/build.mjs` 使用字符串形式 `String.prototype.replace` 注入打包后的 JS 时，将 `@modelcontextprotocol/ext-apps`（内含 Zod 正则模板中的 `` $` ``）误展开为整段前置 HTML，导致 `<script>` 解析报 `SyntaxError`、全部事件监听未能绑定。现已改为函数替换，并在构建阶段自动执行 `vm.Script` 语法校验与占位符完整性断言。
-- **加固 MCP App 左侧栏按钮交互与状态同步**：
-  - 增加 `ensureConnected()` 序列化连接保护，防止握手完成前点击按钮竞态；为 6 秒后台轮询增加并发锁（`pollInFlight`）防止请求堆积；操作进行中点击给出明确提示而非静默丢弃。
-  - 修复后台轮询每隔 6 秒无条件重建 DOM 导致下拉框被收起、未保存设置被覆盖、已展开转交记录被折叠的问题。
-  - 为「还原布局」提供 `aria-disabled` 聚焦与点击引导提示；修复「刷新」失败时错误提示被覆盖、未加载状态点击「添加别名/模板」无反馈的问题；点击「配对与设置」展开时自动滚动到可视区。
-- **修复 Windows 中文窗口标题与剪贴板乱码及高频编译卡顿**：
-  - `WindowManager` 升级为常驻轻量 UTF-8 PowerShell Win32 Worker，避免每 6 秒及启动轮询反复拉起 `powershell.exe` 重新编译 C#，显著降低按钮响应延迟并避免超时。
-  - 修复 `copyTextToWindowsClipboard` 在中文 Windows 下读取标准输入未指定 UTF-8 导致的剪贴板中文乱码。
-  - 精简 `get_pending_gemini_handoffs` 参数 Schema（并在处理函数内做范围裁剪），提升宿主参数 Schema 兼容性。
-- **加固 Chrome MV3 扩展按钮反馈与边界处理**：
-  - 为网页胶囊「回 AGY」按钮补充错误 Toast 反馈；为确认抽屉补充 `role="dialog"`、`Escape` 关闭与焦点恢复；修复扩展热重载后重复挂载 Shadow DOM 报错及后开启注入开关未绑定 `MutationObserver` 的问题；为扩展弹窗 `sendMessage` 补充异常捕获。
-- **新增端到端自动化验证**：新增 `test/mcp-app-e2e.test.ts`，覆盖 `dist/app.html` 语法完整性、MCP 全工具链读写与常驻 Win32 Worker 测试（19/19 全部通过）。
+首个跨平台正式发布版本，面向 **Windows 桌面 / Linux 桌面 / Linux 无头服务器**，全面重构为标准 Python 本地 stdio MCP 插件（基于 `mcp==2.4.0` 与 `gemini-webapi==2.1.1`，通过 `uv.lock` 锁定全部依赖）。
 
-## V0.1.0 (2026-12-08)
+### 新增功能
+- **5 个标准 MCP 工具（`src/gemini_web_mcp/server.py`、`client.py`、`tasks.py`）**：
+  - `ask`：单轮无痕问答（启用 `temporary=True` 且尽力删除网页会话，不污染网页历史；支持显式常规文件附件上传）。
+  - `chat`：多轮持久化对话，完整保存 10 槽 `metadata` 至 `sessions.json`，支持跨 MCP 重启按 `session_id` 续接与 `reset=true` 重开。
+  - `deep_research_start` / `deep_research_result`：两段式异步 Deep Research 引擎；持久化网页会话 `cid` 至 `tasks.json`，支持跨重启零额外额度轮询，完成后将完整 Markdown 报告原子落盘至 `reports/<task_id>.md`（UTF-8 无 BOM），仅返回 `<=600` 字符精简摘要与文件路径，后续查询零网络直返缓存。
+  - `status`：只读诊断副账号 Cookie 有效性、8 位 SHA-256 指纹、可用模型列表、上游额度、任务数、本地限流用量、`janitor` 状态与最近脱敏错误（零配额消耗、零 8 秒冷却）。
+- **专用副账号隔离与认证模块（`src/gemini_web_mcp/auth.py`、`config.py`）**：
+  - 支持 `.google.com` 与 `gemini.google.com`（`OSID` / `__Secure-OSID`）严格分域隔离，兼容 `cookie_header`、扁平字典与 Cookie-Editor 列表 3 种 `cookies.json` 格式，自动识别并拦截 Chrome DevTools 1024 字符省略号（`…`）截断。
+  - 彻底屏蔽上游默认浏览器扫描，防护 `gemini-webapi==2.1.1` 初始化锁死锁（Issue #381），并执行四重严格鉴权。
+  - 中文/多语言账号本地化模型语义映射（`flash` / `pro` / `thinking` / `auto`），严禁自动降级。
+  - 全链路 `SecretRedactor` 脱敏器与强制 `stderr` 日志，杜绝 `stdout` JSON-RPC 帧污染与任何 Cookie / `SNlM0e` / `.cached_cookies_<1PSID>` 明文泄露。
+- **防风控限流器（`src/gemini_web_mcp/limiter.py`）**：
+  - 严格串行并发控制（`Semaphore(1)`）、默认最小间隔 `8.0s`、按本地自然日滚动清零的每日软上限（默认 `ask/chat` 150 次、`deep_research` 5 次），提供零扣次串行通道 `acquire_serial()` 专供轮询与清理。
+- **发送前数据安全拦截器（`src/gemini_web_mcp/guard.py`）**：
+  - 附件白名单校验（覆盖原路径与 `resolve()` 目标路径，拒绝目录/特殊设备及 16 类敏感文件名模式）+ 文本全文与二进制高置信度私钥头/Token 前缀扫描。
+  - 8 类文本密钥与高熵字符串规则，命中即在限流前返回 `BLOCKED_BY_GUARD`，绝不回显密钥明文、零配额消耗。
+- **7 天后台自动清理与权限加固（`src/gemini_web_mcp/janitor.py`）**：
+  - 启动非阻塞执行一次 + 24 小时周期清理超过 `session_ttl_days`（默认 7 天）的网页端 `chat` 与 `deep_research` 会话（保留本地完整 Markdown 报告）；无 Cookie 时优雅跳过不阻断启动；每次运行同步收紧目录与数据文件权限（POSIX `0700`/`0600`；Windows `icacls`）。
+  - `tasks.json` 与 `sessions.json` 全量读-改-写加异步锁合并原子落盘，消除并发写覆盖风险。
+- **跨平台工具链与 Antigravity 原生插件打包**：
+  - 新增 `scripts/import_cookies.py`（多格式 cURL/Headers/JSON 安全导入、防截断、原子写、自动清空剪贴板）与 `scripts/export_cookies.py`（桌面端至无头 Linux 机标准化导出迁移，绝不篡改已存在父目录权限）。
+  - 交付完整 Antigravity 插件清单 `plugin.json`、`mcp_config.json`、`assets/logo.svg`、`skills/gemini-web/SKILL.md` 与中文指南 `README.md`。
+  - 全量 120 项自动化单元与真实 MCP stdio 子进程集成测试（`PYTHONUTF8=1` 零警告通过）。
 
-首个完整可安装版本，面向 **Windows + Google Chrome + Antigravity 2.0 桌面端**，提供零改盘、合规复用同账号网页版 `gemini.google.com` 额度的双向 Chat 中枢。
+---
 
-### 新增特性
-- **Antigravity 官方 MCP App 左侧栏全屏中枢（`global` 入口）**：
-  - 实时响应宿主深浅双主题（76 项宿主 CSS 变量 + 中性蓝青语义 Token）。
-  - 顶部 Codex 风格控制条：Gemini 窗 / Chrome 扩展 / Loopback Bridge / 对接模式状态灯、Chrome 多账号 Profile 快速选择器、「按此账号新开」「打开 / 聚焦 Gemini」「左右分屏（58/42 与 50/50 切换）」「还原布局」。
-  - 快速发往 Gemini 卡片：Prompt 模板胶囊 + `Ctrl + Enter` 快捷键 + 默认仅预填不误发策略。
-  - 网页 → Agent 转交记录流：展示标题、粒度、项目、模型、状态、原对话链接、Markdown 预览、复制 Prompt 与再次派发。
-  - 一键配对与设置抽屉：配对码复制与 Token 重置、Chrome Profile 与自定义 Gemini URL（支持 `/u/1/app`）、项目别名映射、模板库增删。
-- **Windows Win32 窗口编排引擎**：
-  - 自动探测本机 Chrome 与多 Profile 配置列表（仅读目录名与显示标签，不碰 Cookie/凭据）。
-  - 启用 `SetProcessDpiAwarenessContext(-4)`（Per-Monitor DPI Aware v2）配合 `DwmGetWindowAttribute` 精确补偿高分屏 DWM 隐形边框，分屏前布局持久化支持无损还原。
-- **Loopback 安全桥接与合规会话对接**：
-  - 仅监听 `127.0.0.1:17632..17642`，强制 256-bit Bearer Token（时间安全比对）与 `chrome-extension://*` Origin 白名单。
-  - 兼容 `ConversationService` 直调主路径，并在 MCP 子进程未继承 LS 凭据时自动启用合规兜底路径（队列持久化 + 剪贴板同步 + `get_pending_gemini_handoffs` / `mark_gemini_handoff_done` + `/gemini-handoff` 技能）。
-- **Chrome Manifest V3 伴生扩展**：
-  - Shadow DOM 隔离的顶栏「整段转 Agent」胶囊、每条回复「此条转 Agent」按钮、划词右键「发送到 Antigravity Agent」与确认派发抽屉。
-  - 多级回退 DOM 选择器与代码块语言保留清洗；支持接收 Antigravity 左侧栏草稿并安全预填至 Gemini 输入框（绝不自动发送）。
-- **工程化与质量保障**：
-  - 提供 `install.bat` / `uninstall.bat`、纯 Node 构建与真实 PNG 图标生成、`scripts/pack-release.mjs` 完整离线发布包打包脚本，以及 14 项 `node:test` 自动化单元测试全绿通过。
+## 历史原型记录（V0.1.0 – V0.1.1）
+
+- **V0.1.1 / V0.1.0 (2026-12-08)**：早期基于 Node.js / TypeScript + Chrome MV3 扩展的 Windows 桌面伴生窗口联动原型，现已由 `v1.0.0` 跨平台 Python stdio MCP 架构正式取代。

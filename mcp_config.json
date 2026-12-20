@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "gemini-web": {
+      "command": "uv",
+      "args": ["run", "--project", "${PLUGIN_ROOT}", "--frozen", "gemini-web-mcp"],
+      "env": {
+        "GEMINI_WEB_HOME": "~/.config/gemini-web-mcp"
+      }
+    }
+  }
+}

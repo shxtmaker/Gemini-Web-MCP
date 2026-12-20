@@ -1,0 +1,14 @@
+{
+  "name": "gemini-web",
+  "displayName": "Gemini Web MCP",
+  "version": "1.0.0",
+  "description": "通过专用副账号桥接网页端 Gemini（gemini.google.com）的轻量本地 MCP 插件，支持单轮无痕问答、多轮持久化会话、两段式异步 Deep Research 与敏感信息拦截。",
+  "homepage": "https://github.com/shxtmaker/Gemini-Web-MCP",
+  "repository": "https://github.com/shxtmaker/Gemini-Web-MCP",
+  "logo": "assets/logo.svg",
+  "suggestedPrompts": [
+    "用 gemini-web 帮我调研 Python asyncio 与 anyio 在 2026 年的最佳实践对比",
+    "用 gemini-web 发起一个关于本地 MCP 插件安全隔离方案的 Deep Research，完成后给我摘要",
+    "检查 gemini-web 插件当前的副账号登录状态、可用模型列表与今日限流余量"
+  ]
+}
